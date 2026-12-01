@@ -93,11 +93,76 @@ opcode  destination
 <span class="hljs-keyword">let</span> <span class="hljs-variable">source</span> = player.tile;
 <span class="hljs-keyword">let</span> <span class="hljs-variable">route</span> = terrain.<span class="hljs-title function_ invoke__">route</span>(source, target)?;
 </code></pre>
-<p>For example, if that tile is open, the route contains one step, <code>[(157, 191)]</code>. The map loop adds it to my player’s queue with an arrival time 150 milliseconds from now. It can tell my client to draw the walk right away and update the server-side tile when the step is due.</p>
+<p>The search starts with my current tile in a queue. It takes from the front and adds newly reached tiles to the back. That’s breadth-first search. It checks tiles one step away before it checks tiles two steps away.</p>
+<pre><code class="language-rust"><span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">visited</span> = HashMap::<span class="hljs-title function_ invoke__">from</span>([(from, from)]);
+<span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">pending</span> = VecDeque::<span class="hljs-title function_ invoke__">from</span>([(from, <span class="hljs-number">0</span>)]);
+<span class="hljs-keyword">while</span> <span class="hljs-keyword">let</span> <span class="hljs-variable">Some</span>(((x, y), steps)) = pending.<span class="hljs-title function_ invoke__">pop_front</span>() {
+    <span class="hljs-keyword">if</span> steps == MAX_STEPS {
+        <span class="hljs-keyword">continue</span>;
+    }
+    <span class="hljs-comment">// Check neighbors and record how we reached each one.</span>
+}
+</code></pre>
+<p>When it reaches an open neighbor for the first time, it records the tile it came from. Here’s the part that turns those records back into a route.</p>
+<pre><code class="language-rust">visited.<span class="hljs-title function_ invoke__">insert</span>(next, (x, y));
+<span class="hljs-keyword">if</span> next == to {
+    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">path</span> = <span class="hljs-built_in">vec!</span>[to];
+    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">previous</span> = (x, y);
+    <span class="hljs-keyword">while</span> previous != from {
+        path.<span class="hljs-title function_ invoke__">push</span>(previous);
+        previous = visited[&amp;previous];
+    }
+    path.<span class="hljs-title function_ invoke__">reverse</span>();
+    <span class="hljs-keyword">return</span> <span class="hljs-title function_ invoke__">Some</span>(path);
+}
+pending.<span class="hljs-title function_ invoke__">push_back</span>((next, steps + <span class="hljs-number">1</span>));
+</code></pre>
+<p>For example, if the tile right next to me is open, its parent is my starting tile and there’s nothing else to backtrack through. For a longer walk, the parents give us the route from the destination back to the start, so we reverse it before handing it back. The search stops at 14 steps and checks both adjacent tiles before allowing a diagonal, so I can walk around a corner but can’t cut through it. <a href="https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/terrain.rs#L76-L128">Full terrain search</a></p>
+<p>For our open tile, the route is just <code>[(157, 191)]</code>. The map loop adds it to my player’s queue with an arrival time 150 milliseconds from now. It can tell my client to draw the walk right away and update the server-side tile when the step is due.</p>
 <p>Now imagine the tile contains a wall. We could send the exact same five bytes and the decoder would still get <code>(157, 191)</code>. This time <code>terrain.route</code> returns <code>None</code> and the <code>?</code> exits before we schedule a step or send the walk confirmation. There’s also an early return if I’ve already got steps in my queue. Clicking twice while a walk is in progress won’t replace it in this version. <a href="https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L379-L410">Route checks and walk scheduling</a></p>
 <p><img src="/images/prontera-walk-target.png" alt="Ragnarok Online character standing on a cobblestone street in Prontera, with the cursor over a green tile marker just below the character."></p>
 <p><em>That green outline under the cursor is the tile I’m about to click.</em></p>
-<p>When the server accepts the walk, here’s what goes back to my client. These are the bytes from the same protocol test as the five-byte request.</p>
+<p>When the server accepts the walk, <code>player_move</code> builds the reply from the start tick and the two tiles. This is where Deku does the opposite of what it did for the request. It writes the opcode and tick little-endian, then packs the route fields in the order they’re declared, most significant bit first.</p>
+<pre><code class="language-rust"><span class="hljs-keyword">pub</span> <span class="hljs-keyword">fn</span> <span class="hljs-title function_">player_move</span>(tick: <span class="hljs-type">u32</span>, source: (<span class="hljs-type">u16</span>, <span class="hljs-type">u16</span>), destination: (<span class="hljs-type">u16</span>, <span class="hljs-type">u16</span>)) <span class="hljs-punctuation">-&gt;</span> [<span class="hljs-type">u8</span>; <span class="hljs-number">12</span>] {
+    <span class="hljs-keyword">let</span> <span class="hljs-variable">packet</span> = NotifyPlayerMove {
+        opcode: NotifyPlayerMove::OPCODE,
+        walk_start_tick: tick,
+        route: WalkRoute::<span class="hljs-title function_ invoke__">new</span>(source, destination),
+    };
+    <span class="hljs-title function_ invoke__">encode_fixed</span>(&amp;packet)
+}
+
+<span class="hljs-meta">#[derive(DekuWrite)]</span>
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">NotifyPlayerMove</span> {
+    <span class="hljs-meta">#[deku(endian = <span class="hljs-string">&quot;little&quot;</span>)]</span>
+    opcode: <span class="hljs-type">u16</span>,
+    <span class="hljs-meta">#[deku(endian = <span class="hljs-string">&quot;little&quot;</span>)]</span>
+    walk_start_tick: <span class="hljs-type">u32</span>,
+    route: WalkRoute,
+}
+
+<span class="hljs-keyword">impl</span> <span class="hljs-title class_">NotifyPlayerMove</span> {
+    <span class="hljs-keyword">const</span> OPCODE: <span class="hljs-type">u16</span> = <span class="hljs-number">0x0087</span>;
+}
+
+<span class="hljs-meta">#[derive(DekuWrite)]</span>
+<span class="hljs-meta">#[deku(endian = <span class="hljs-string">&quot;big&quot;</span>, bit_order = <span class="hljs-string">&quot;msb&quot;</span>)]</span>
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">WalkRoute</span> {
+    <span class="hljs-meta">#[deku(bits = <span class="hljs-string">&quot;10&quot;</span>)]</span>
+    source_x: <span class="hljs-type">u16</span>,
+    <span class="hljs-meta">#[deku(bits = <span class="hljs-string">&quot;10&quot;</span>)]</span>
+    source_y: <span class="hljs-type">u16</span>,
+    <span class="hljs-meta">#[deku(bits = <span class="hljs-string">&quot;10&quot;</span>)]</span>
+    destination_x: <span class="hljs-type">u16</span>,
+    <span class="hljs-meta">#[deku(bits = <span class="hljs-string">&quot;10&quot;</span>)]</span>
+    destination_y: <span class="hljs-type">u16</span>,
+    <span class="hljs-meta">#[deku(bits = <span class="hljs-string">&quot;4&quot;</span>)]</span>
+    sub_tile_x: <span class="hljs-type">u8</span>,
+    <span class="hljs-meta">#[deku(bits = <span class="hljs-string">&quot;4&quot;</span>)]</span>
+    sub_tile_y: <span class="hljs-type">u8</span>,
+}
+</code></pre>
+<p>The opcode takes two bytes and the tick takes four. The four coordinates and two sub-tile offsets add up to another 48 bits, or six bytes. Here’s the complete reply from the same protocol test as the five-byte request.</p>
 <pre><code class="language-text">87 00 | 78 56 34 12 | 27 0b f2 74 bf 88
 opcode  start tick    packed route
 </code></pre>

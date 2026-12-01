@@ -80,7 +80,39 @@ let source = player.tile;
 let route = terrain.route(source, target)?;
 ```
 
-For example, if that tile is open, the route contains one step, `[(157, 191)]`. The map loop adds it to my player’s queue with an arrival time 150 milliseconds from now. It can tell my client to draw the walk right away and update the server-side tile when the step is due.
+The search starts with my current tile in a queue. It takes from the front and adds newly reached tiles to the back. That’s breadth-first search. It checks tiles one step away before it checks tiles two steps away.
+
+```rust
+let mut visited = HashMap::from([(from, from)]);
+let mut pending = VecDeque::from([(from, 0)]);
+while let Some(((x, y), steps)) = pending.pop_front() {
+    if steps == MAX_STEPS {
+        continue;
+    }
+    // Check neighbors and record how we reached each one.
+}
+```
+
+When it reaches an open neighbor for the first time, it records the tile it came from. Here’s the part that turns those records back into a route.
+
+```rust
+visited.insert(next, (x, y));
+if next == to {
+    let mut path = vec![to];
+    let mut previous = (x, y);
+    while previous != from {
+        path.push(previous);
+        previous = visited[&previous];
+    }
+    path.reverse();
+    return Some(path);
+}
+pending.push_back((next, steps + 1));
+```
+
+For example, if the tile right next to me is open, its parent is my starting tile and there’s nothing else to backtrack through. For a longer walk, the parents give us the route from the destination back to the start, so we reverse it before handing it back. The search stops at 14 steps and checks both adjacent tiles before allowing a diagonal, so I can walk around a corner but can’t cut through it. [Full terrain search](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/terrain.rs#L76-L128)
+
+For our open tile, the route is just `[(157, 191)]`. The map loop adds it to my player’s queue with an arrival time 150 milliseconds from now. It can tell my client to draw the walk right away and update the server-side tile when the step is due.
 
 Now imagine the tile contains a wall. We could send the exact same five bytes and the decoder would still get `(157, 191)`. This time `terrain.route` returns `None` and the `?` exits before we schedule a step or send the walk confirmation. There’s also an early return if I’ve already got steps in my queue. Clicking twice while a walk is in progress won’t replace it in this version. [Route checks and walk scheduling](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L379-L410)
 
@@ -88,7 +120,50 @@ Now imagine the tile contains a wall. We could send the exact same five bytes an
 
 *That green outline under the cursor is the tile I’m about to click.*
 
-When the server accepts the walk, here’s what goes back to my client. These are the bytes from the same protocol test as the five-byte request.
+When the server accepts the walk, `player_move` builds the reply from the start tick and the two tiles. This is where Deku does the opposite of what it did for the request. It writes the opcode and tick little-endian, then packs the route fields in the order they’re declared, most significant bit first.
+
+```rust
+pub fn player_move(tick: u32, source: (u16, u16), destination: (u16, u16)) -> [u8; 12] {
+    let packet = NotifyPlayerMove {
+        opcode: NotifyPlayerMove::OPCODE,
+        walk_start_tick: tick,
+        route: WalkRoute::new(source, destination),
+    };
+    encode_fixed(&packet)
+}
+
+#[derive(DekuWrite)]
+struct NotifyPlayerMove {
+    #[deku(endian = "little")]
+    opcode: u16,
+    #[deku(endian = "little")]
+    walk_start_tick: u32,
+    route: WalkRoute,
+}
+
+impl NotifyPlayerMove {
+    const OPCODE: u16 = 0x0087;
+}
+
+#[derive(DekuWrite)]
+#[deku(endian = "big", bit_order = "msb")]
+struct WalkRoute {
+    #[deku(bits = "10")]
+    source_x: u16,
+    #[deku(bits = "10")]
+    source_y: u16,
+    #[deku(bits = "10")]
+    destination_x: u16,
+    #[deku(bits = "10")]
+    destination_y: u16,
+    #[deku(bits = "4")]
+    sub_tile_x: u8,
+    #[deku(bits = "4")]
+    sub_tile_y: u8,
+}
+```
+
+The opcode takes two bytes and the tick takes four. The four coordinates and two sub-tile offsets add up to another 48 bits, or six bytes. Here’s the complete reply from the same protocol test as the five-byte request.
 
 ```text
 87 00 | 78 56 34 12 | 27 0b f2 74 bf 88
