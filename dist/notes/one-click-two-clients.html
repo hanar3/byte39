@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Why a move request produces different packets for the mover and nearby observers.">
+  <title>One click, two clients · byte39</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="/" aria-label="byte39 home">byte<span>39</span></a>
+    <nav aria-label="Main navigation"><a href="/#writing">Writing</a><a href="/#projects">Projects</a><a href="/#studio">Studio</a></nav>
+    <button class="theme" type="button" aria-label="Use dark theme" hidden data-theme-toggle>Dark</button>
+  </header>
+  <main id="main" class="wrap">
+    <article class="note">
+      <header>
+        <p class="meta">Engineering note · Vitor Moreno</p>
+        <h1>One click, two clients<span>.</span></h1>
+        <p class="lead">The player who clicks needs confirmation. The player watching needs enough information to draw the walk.</p>
+      </header>
+      <p>In Ragnarok Online, you walk by clicking a tile. The client sends the destination to the map server, which checks that it can route you there. I wanted to see what that exchange looks like from both sides while building <a href="https://github.com/hanar3/rust-athena">Rust Athena</a>.</p>
+      <h2>Start with a destination</h2>
+      <p>In the February 2026 client, the walk request has opcode <code>0x035f</code> followed by three bytes of packed position data. The decoder unpacks them into an X and Y coordinate before handing the request to the map loop.</p>
+      <pre><code>0x035f =&gt; {
+    let position: MapPosition = decode_body::&lt;_, 3&gt;(reader)?;
+    Ok(MapRequest::Move(position.x, position.y))
+}</code></pre>
+      <h2>Send each client what it needs</h2>
+      <p>The mover gets <code>0x0087</code>, an acknowledgement with the starting tile, destination, and server tick. Nearby players get <code>0x09fd</code>. That packet also carries the moving character’s identity and appearance. An observer might be seeing them for the first time.</p>
+      <p>One map thread owns position and visibility. It decides which players can see the walk, then queues their updates. Connection threads handle writing those updates to the sockets. That gives the server one place to answer “where is this player now, and who can see them?”</p>
+      <p><a href="https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/docs/architecture.md">Read the implementation notes</a></p>
+    </article>
+  </main>
+  <footer class="site-footer wrap"><a class="brand" href="/">byte<span>39</span></a><span>São Paulo, Brazil</span></footer>
+</body>
+</html>
