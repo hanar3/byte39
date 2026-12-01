@@ -23,17 +23,18 @@
         <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Building a fast order book in Rust</h1>
         <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">Build a price-time matching loop from a small example, then benchmark the work it does.</p>
       </header>
-      <p>Ana offers to sell three units at 100. Bruno offers four at the same price a moment later. Carla offers two at 101. Then a buyer comes in for five units with a limit of 100. Who gets the trade?</p>
+      <p>Before electronic trading, people recorded orders in physical books. We kept the name. In this article, we’ll look at how an electronic order book is built from the ground up, with speed in mind.</p>
 <h2>The rules</h2>
-<p>An order book has two sides. Bids are offers to buy, and asks are offers to sell. In a price-time priority book, price decides which queue goes first, and arrival order decides who goes first within that queue.</p>
+<p>We’re building a price-time priority order book, so we’ll follow a few rules.</p>
 <ol>
-<li>An incoming buy starts at the lowest ask. It can trade at that price if the ask is at or below its limit.</li>
-<li>An incoming sell starts at the highest bid. It can trade at that price if the bid is at or above its limit.</li>
-<li>At a given price, the oldest order trades first. A partially filled order keeps its place. Any unfilled quantity on the incoming order joins the back of its own side’s queue at its limit price.</li>
+<li>We have two sides to the book, bids (buy orders) and asks (sell orders).</li>
+<li>Each side has price levels (that’s the price priority part). Higher bids go first, and lower asks go first. When a bid comes in, it tries to match against the lowest ask within its limit. When an ask comes in, it tries the highest bid within its limit.</li>
+<li>Each price level needs to be a FIFO queue (...and that’s the time priority part. Whoever gets there first trades first!).</li>
 </ol>
-<p>So the buyer takes three from Ana and two from Bruno, both at 100. Bruno keeps two units at the front of the queue, and Carla’s order stays at 101.</p>
-<h2>Picking the data structures</h2>
-<p>I used a <code>BTreeMap</code> for the price levels and a <code>VecDeque</code> for the orders at each price. Even if a thousand sellers are waiting at 100, the map has one entry at that price.</p>
+<p>Say Ana offers three units at 100, Bruno offers four at 100 just after her, and Carla offers two at 101. If I want five units and I’m willing to pay up to 100, I get three from Ana and two from Bruno. Bruno keeps his place with two units left. Carla’s still waiting at 101.</p>
+<h2>Picking the right data structures</h2>
+<p>If we’d like our engine to be fast, we need the right data structures for the job. For my order book, I picked Rust’s <code>BTreeMap</code> to hold the price levels and <code>VecDeque</code> for my FIFO queue.</p>
+<p>The initial struct would look something like this, along with the types we’ll use in the matching loop.</p>
 <pre><code class="language-rust"><span class="hljs-keyword">use</span> std::collections::{BTreeMap, VecDeque};
 
 <span class="hljs-keyword">enum</span> <span class="hljs-title class_">Side</span> { Buy, Sell }
@@ -55,9 +56,15 @@
     asks: BTreeMap&lt;<span class="hljs-type">u64</span>, VecDeque&lt;Order&gt;&gt;,
 }
 </code></pre>
-<p><code>BTreeMap</code> keeps prices sorted. Finding, inserting, or removing a price level takes O(log n) in the number of distinct prices. The keys need a total order, expressed by Rust’s <code>Ord</code> trait. I use <code>u64</code> prices so each key is an exact count of ticks, the smallest price increment for the instrument.</p>
-<p>If the tick size is one cent, parse the decimal input <code>1.10</code> as 110 ticks. At the input boundary, reject values that fall between ticks. To display the price, split the stored count into whole dollars and cents with <code>format!(&quot;{}.{:02}&quot;, ticks / 100, ticks % 100)</code>. The book can compare prices directly without floating-point rounding.</p>
-<p>A <code>Vec</code> gives you amortized O(1) appends with <code>push</code>, but removing its first element shifts the rest of the queue. A <code>VecDeque</code> uses a ring buffer. Its <code>pop_front</code> moves the head without shifting the other orders, and <code>push_back</code> is amortized O(1) because the buffer occasionally has to grow.</p>
+<p><strong><code>BTreeMap</code></strong> helps us keep our price levels sorted from smallest to largest. I’m storing prices as <code>u64</code>. There are a couple of reasons for this.</p>
+<ul>
+<li><code>BTreeMap</code> requires a key that implements <code>Ord</code>. The built-in floating-point types don’t implement it.</li>
+<li>More importantly, I can represent prices exactly as a whole number of ticks. A tick is the smallest price increment for the instrument.</li>
+</ul>
+<p>If the tick is one cent, $1.10 can be stored as 110 cents. I’d parse the decimal input into cents directly and reject prices that fall between ticks. To display the price again, we can split it into dollars and cents with <code>format!(&quot;{}.{:02}&quot;, ticks / 100, ticks % 100)</code>.</p>
+<p>Performance-wise, the operations we’ll do most on the map are inserts, removals, and lookups. These are all O(log n), where n is the number of distinct prices.</p>
+<p><strong><code>VecDeque</code></strong>. Why use this instead of a regular <code>Vec</code>?</p>
+<p>TL;DR is the cost of removing the first order. <code>Vec::push</code> is amortized O(1), but to remove the first element of a <code>Vec</code>, it has to shift every subsequent element to the left. That’s O(n). A <code>VecDeque</code> uses a ring buffer, so it can remove the first order in O(1) by moving the head. Adding to the back is amortized O(1) because the buffer occasionally needs to grow.</p>
 <h2>Build the loop</h2>
 <p>Pick a side of the book to trade against. Find its best price and check it against the incoming limit. At that price, take the smaller of the incoming quantity and the quantity at the front of the queue. Remove a maker only when it’s filled, and remove the price only when its queue is empty.</p>
 <pre><code class="language-rust"><span class="hljs-keyword">impl</span> <span class="hljs-title class_">Book</span> {
@@ -108,8 +115,8 @@
     }
 }
 </code></pre>
-<p>The price lookup uses the same <code>BTreeMap</code> in both directions. <code>keys().next()</code> takes the lowest ask and <code>keys().next_back()</code> takes the highest bid. The iterator goes straight to the requested end of the tree without collecting or reversing the keys. Rust knows the iterator type at compile time, so the call uses static dispatch. A fresh tree iterator still has to find the edge, and <code>get_mut</code> looks up the selected price’s queue.</p>
-<p>For a smaller example of backward iteration, I compiled both directions of <code>VecDeque::Iter&lt;u64&gt;</code> with Rust 1.92.0 and <code>-O</code>. A deque iterator tracks up to two slices of the ring buffer. Once it finds a non-empty slice, stepping forward or backward changes a boundary pointer by eight bytes. <a href="https://godbolt.org/z/W54G1Pz7s">Godbolt comparison</a></p>
+<p>The line I like here is <code>opposite.keys().next_back()</code>. The price lookup uses the same <code>BTreeMap</code> in both directions. <code>keys().next()</code> takes the lowest ask and <code>keys().next_back()</code> takes the highest bid. The iterator goes straight to the requested end of the tree without collecting or reversing the keys. Rust knows the iterator type at compile time, so the call uses static dispatch. A fresh tree iterator still has to find the edge, and <code>get_mut</code> looks up the selected price’s queue.</p>
+<p>What does that look like in assembly? For a smaller example, I compiled both directions of <code>VecDeque::Iter&lt;u64&gt;</code> with Rust 1.92.0 and <code>-O</code>. A deque iterator tracks up to two slices of the ring buffer. Once it finds a non-empty slice, stepping forward or backward changes a boundary pointer by eight bytes. <a href="https://godbolt.org/z/W54G1Pz7s">Godbolt comparison</a></p>
 <pre><code class="language-asm">; next(): return the old front pointer, advance by one u64
 lea  rcx, [rax + 8]
 mov  qword ptr [rdi], rcx
@@ -121,7 +128,7 @@ mov  rax, rcx
 mov  qword ptr [rdi + 24], rcx
 ret
 </code></pre>
-<p>These are the successful paths after the boundary checks. The deque can switch to its other slice when it hits a boundary, so either step still takes O(1) work without walking the elements. The tree lookup above has its own cost.</p>
+<p>These are the successful paths after the boundary checks. The deque can switch to its other slice when it hits a boundary, so either step still takes O(1) work without walking the elements. Pretty neat! The tree lookup above still has its own cost.</p>
 <p>Here’s the five-unit buy from the start. Put this inside <code>main</code> with the types and loop above to run it.</p>
 <pre><code class="language-rust"><span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">book</span> = Book::<span class="hljs-title function_ invoke__">default</span>();
 book.<span class="hljs-title function_ invoke__">place</span>(Side::Sell, <span class="hljs-number">1</span>, <span class="hljs-number">100</span>, <span class="hljs-number">3</span>); <span class="hljs-comment">// Ana</span>

@@ -5,21 +5,23 @@ category: Engineering notes
 author: Vitor Moreno
 ---
 
-Ana offers to sell three units at 100. Bruno offers four at the same price a moment later. Carla offers two at 101. Then a buyer comes in for five units with a limit of 100. Who gets the trade?
+Before electronic trading, people recorded orders in physical books. We kept the name. In this article, we’ll look at how an electronic order book is built from the ground up, with speed in mind.
 
 ## The rules
 
-An order book has two sides. Bids are offers to buy, and asks are offers to sell. In a price-time priority book, price decides which queue goes first, and arrival order decides who goes first within that queue.
+We’re building a price-time priority order book, so we’ll follow a few rules.
 
-1. An incoming buy starts at the lowest ask. It can trade at that price if the ask is at or below its limit.
-2. An incoming sell starts at the highest bid. It can trade at that price if the bid is at or above its limit.
-3. At a given price, the oldest order trades first. A partially filled order keeps its place. Any unfilled quantity on the incoming order joins the back of its own side’s queue at its limit price.
+1. We have two sides to the book, bids (buy orders) and asks (sell orders).
+2. Each side has price levels (that’s the price priority part). Higher bids go first, and lower asks go first. When a bid comes in, it tries to match against the lowest ask within its limit. When an ask comes in, it tries the highest bid within its limit.
+3. Each price level needs to be a FIFO queue (...and that’s the time priority part. Whoever gets there first trades first!).
 
-So the buyer takes three from Ana and two from Bruno, both at 100. Bruno keeps two units at the front of the queue, and Carla’s order stays at 101.
+Say Ana offers three units at 100, Bruno offers four at 100 just after her, and Carla offers two at 101. If I want five units and I’m willing to pay up to 100, I get three from Ana and two from Bruno. Bruno keeps his place with two units left. Carla’s still waiting at 101.
 
-## Picking the data structures
+## Picking the right data structures
 
-I used a `BTreeMap` for the price levels and a `VecDeque` for the orders at each price. Even if a thousand sellers are waiting at 100, the map has one entry at that price.
+If we’d like our engine to be fast, we need the right data structures for the job. For my order book, I picked Rust’s `BTreeMap` to hold the price levels and `VecDeque` for my FIFO queue.
+
+The initial struct would look something like this, along with the types we’ll use in the matching loop.
 
 ```rust
 use std::collections::{BTreeMap, VecDeque};
@@ -44,11 +46,18 @@ struct Book {
 }
 ```
 
-`BTreeMap` keeps prices sorted. Finding, inserting, or removing a price level takes O(log n) in the number of distinct prices. The keys need a total order, expressed by Rust’s `Ord` trait. I use `u64` prices so each key is an exact count of ticks, the smallest price increment for the instrument.
+**`BTreeMap`** helps us keep our price levels sorted from smallest to largest. I’m storing prices as `u64`. There are a couple of reasons for this.
 
-If the tick size is one cent, parse the decimal input `1.10` as 110 ticks. At the input boundary, reject values that fall between ticks. To display the price, split the stored count into whole dollars and cents with `format!("{}.{:02}", ticks / 100, ticks % 100)`. The book can compare prices directly without floating-point rounding.
+- `BTreeMap` requires a key that implements `Ord`. The built-in floating-point types don’t implement it.
+- More importantly, I can represent prices exactly as a whole number of ticks. A tick is the smallest price increment for the instrument.
 
-A `Vec` gives you amortized O(1) appends with `push`, but removing its first element shifts the rest of the queue. A `VecDeque` uses a ring buffer. Its `pop_front` moves the head without shifting the other orders, and `push_back` is amortized O(1) because the buffer occasionally has to grow.
+If the tick is one cent, $1.10 can be stored as 110 cents. I’d parse the decimal input into cents directly and reject prices that fall between ticks. To display the price again, we can split it into dollars and cents with `format!("{}.{:02}", ticks / 100, ticks % 100)`.
+
+Performance-wise, the operations we’ll do most on the map are inserts, removals, and lookups. These are all O(log n), where n is the number of distinct prices.
+
+**`VecDeque`**. Why use this instead of a regular `Vec`?
+
+TL;DR is the cost of removing the first order. `Vec::push` is amortized O(1), but to remove the first element of a `Vec`, it has to shift every subsequent element to the left. That’s O(n). A `VecDeque` uses a ring buffer, so it can remove the first order in O(1) by moving the head. Adding to the back is amortized O(1) because the buffer occasionally needs to grow.
 
 ## Build the loop
 
@@ -104,9 +113,9 @@ impl Book {
 }
 ```
 
-The price lookup uses the same `BTreeMap` in both directions. `keys().next()` takes the lowest ask and `keys().next_back()` takes the highest bid. The iterator goes straight to the requested end of the tree without collecting or reversing the keys. Rust knows the iterator type at compile time, so the call uses static dispatch. A fresh tree iterator still has to find the edge, and `get_mut` looks up the selected price’s queue.
+The line I like here is `opposite.keys().next_back()`. The price lookup uses the same `BTreeMap` in both directions. `keys().next()` takes the lowest ask and `keys().next_back()` takes the highest bid. The iterator goes straight to the requested end of the tree without collecting or reversing the keys. Rust knows the iterator type at compile time, so the call uses static dispatch. A fresh tree iterator still has to find the edge, and `get_mut` looks up the selected price’s queue.
 
-For a smaller example of backward iteration, I compiled both directions of `VecDeque::Iter<u64>` with Rust 1.92.0 and `-O`. A deque iterator tracks up to two slices of the ring buffer. Once it finds a non-empty slice, stepping forward or backward changes a boundary pointer by eight bytes. [Godbolt comparison](https://godbolt.org/z/W54G1Pz7s)
+What does that look like in assembly? For a smaller example, I compiled both directions of `VecDeque::Iter<u64>` with Rust 1.92.0 and `-O`. A deque iterator tracks up to two slices of the ring buffer. Once it finds a non-empty slice, stepping forward or backward changes a boundary pointer by eight bytes. [Godbolt comparison](https://godbolt.org/z/W54G1Pz7s)
 
 ```asm
 ; next(): return the old front pointer, advance by one u64
@@ -121,7 +130,7 @@ mov  qword ptr [rdi + 24], rcx
 ret
 ```
 
-These are the successful paths after the boundary checks. The deque can switch to its other slice when it hits a boundary, so either step still takes O(1) work without walking the elements. The tree lookup above has its own cost.
+These are the successful paths after the boundary checks. The deque can switch to its other slice when it hits a boundary, so either step still takes O(1) work without walking the elements. Pretty neat! The tree lookup above still has its own cost.
 
 Here’s the five-unit buy from the start. Put this inside `main` with the types and loop above to run it.
 
