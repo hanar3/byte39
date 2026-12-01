@@ -1,0 +1,193 @@
+---
+title: Building a fast order book in Rust
+description: Build a price-time matching loop from a small example, then benchmark the work it does.
+category: Engineering notes
+author: Vitor Moreno
+---
+
+I started Trading Sim to see whether I could match a trade in hundreds of nanoseconds. The first thing to build was the order book. Give it a buy or sell order, and it should find who trades, update the quantities, and leave any unfilled part waiting at its limit price.
+
+
+
+## Start with three sell orders
+
+Ana offers three units at 100. Bruno offers four at 100 a moment later. Carla offers two at 101. Now a buyer asks for five units and is willing to pay up to 100.
+
+      
+```text
+Price   Orders, oldest first
+  100   Ana (3) → Bruno (4)
+  101   Carla (2)
+```
+
+The buyer trades three with Ana and two with Bruno, both at 100. Bruno stays at the front with two units left. Carla is still waiting at 101. That’s price-time priority. A buy takes the cheapest sell price first. At the same price, it takes the oldest order first. A sell follows the same rule in the other direction, starting with the highest buy price.
+
+Try changing the buy to eight units with the same limit. It takes all seven units at 100. The next seller wants 101, so the eighth unit waits as a bid at 100. That gives us the three outcomes the loop needs to handle. Fill an order, move to another seller, or leave the remainder on the book.
+
+
+
+## Give each price its own queue
+
+A flat vector is a good first implementation. To find the best eligible seller in an unsorted vector, though, you have to look through the resting orders. A priority heap can get you to the best order without that scan, but then the heap key also has to encode arrival order. I used a tree for prices and a queue per price. A new order at an existing price just joins the back of that queue.
+
+      
+```rust
+use std::collections::{BTreeMap, VecDeque};
+
+enum Side { Buy, Sell }
+
+struct Order {
+    id: u64,
+    remaining: u64,
+}
+
+struct Fill {
+    maker_id: u64,
+    price: u64,
+    quantity: u64,
+}
+
+#[derive(Default)]
+struct Book {
+    bids: BTreeMap<u64, VecDeque<Order>>,
+    asks: BTreeMap<u64, VecDeque<Order>>,
+}
+```
+
+`BTreeMap` keeps the distinct prices in order. If 1,000 sellers all offer at 100, the asks map has one entry for 100. `VecDeque` lets us append at the back and remove from the front without shifting the orders in between. The matching loop can then fill several orders at one price before it has to look for another price.
+
+
+
+## Build the loop
+
+Pick a side of the book to trade against. Find its best price and check it against the incoming limit. At that price, take the smaller of the incoming quantity and the quantity at the front of the queue. Remove a maker only when it’s filled, and remove the price only when its queue is empty.
+
+      
+```rust
+impl Book {
+    fn place(&mut self, side: Side, id: u64, limit: u64, mut qty: u64)
+        -> Vec<Fill>
+    {
+        let (opposite, own) = match side {
+            Side::Buy => (&mut self.asks, &mut self.bids),
+            Side::Sell => (&mut self.bids, &mut self.asks),
+        };
+        let mut fills = Vec::new();
+
+        while qty > 0 {
+            let best = match side {
+                Side::Buy => opposite.keys().next().copied(),
+                Side::Sell => opposite.keys().next_back().copied(),
+            };
+            let Some(price) = best else { break };
+            let crosses = match side {
+                Side::Buy => price <= limit,
+                Side::Sell => price >= limit,
+            };
+            if !crosses {
+                break;
+            }
+
+            let queue = opposite.get_mut(&price).unwrap();
+            while qty > 0 {
+                let Some(maker) = queue.front_mut() else { break };
+                let quantity = qty.min(maker.remaining);
+
+                fills.push(Fill { maker_id: maker.id, price, quantity });
+                qty -= quantity;
+                maker.remaining -= quantity;
+                if maker.remaining == 0 {
+                    queue.pop_front();
+                }
+            }
+            if queue.is_empty() {
+                opposite.remove(&price);
+            }
+        }
+
+        if qty > 0 {
+            own.entry(limit).or_default().push_back(Order { id, remaining: qty });
+        }
+        fills
+    }
+}
+```
+
+The line I like here is `opposite.keys().next_back()`. The keys iterator can yield from either end of the same tree. A sell can get the highest bid without reversing or collecting the keys, and Rust knows the concrete iterator type at compile time. The iterator abstraction adds no virtual dispatch. The tree still has to find the edge, and `get_mut` still has to find the queue for that price.
+
+Here’s the five-unit buy from the start. Put this inside `main` with the types and loop above to run it.
+
+      
+```rust
+let mut book = Book::default();
+book.place(Side::Sell, 1, 100, 3); // Ana
+book.place(Side::Sell, 2, 100, 4); // Bruno
+book.place(Side::Sell, 3, 101, 2); // Carla
+
+let fills = book.place(Side::Buy, 4, 100, 5);
+assert_eq!(fills[0].maker_id, 1);
+assert_eq!((fills[0].price, fills[0].quantity), (100, 3));
+assert_eq!(fills[1].maker_id, 2);
+assert_eq!((fills[1].price, fills[1].quantity), (100, 2));
+```
+
+
+
+## What Trading Sim adds to the book
+
+The small example returns a fresh `Vec<Fill>` each time. Trading Sim keeps a trade buffer on the book, clears it at the start of each match, and lends the caller the results. That keeps the capacity available for the next order. A bigger sweep can still grow the buffer.
+
+Trading Sim also needs to cancel by order ID. The tree can find a price, but it can’t find Ana from her ID alone. A `HashMap<OrderId, OrderHandle>` gives the book that lookup. Her price queue and the index share an `Rc<RefCell<Order>>`. That costs a heap allocation and checked borrows, but both lookups reach the same order. The cancellation marks it and removes its ID from the index.
+
+      
+```rust
+// After looking up the order by ID and checking that it is open.
+order.status = OrderStatus::Cancelled;
+self.orders.remove(&order_id);
+```
+
+When matching reaches a cancelled order at the front, it pops the entry and tries again. That means cancellation avoids searching the middle of a queue. It also means the next match can inherit the cleanup from several cancellations. If Ana cancels first, the example buy skips her, takes four from Bruno, and leaves a bid for one at 100.
+
+The implementation has a reference-model test, too. It runs the same seeded placements and cancellations through the indexed book and a simpler vector-based book, then compares trades and resting orders. I can change how the book finds an order and still check that it picks the same winner.
+
+
+
+## Benchmark the matching loop
+
+I benchmarked the Trading Sim implementation from `engine/src/book.rs`. The small example above explains the matching rules. The benchmark starts each iteration with a fresh book containing 1,000 bid prices and 1,000 ask prices, with one order for ten units at each price. Resetting the book gives each iteration the same starting state.
+
+      
+```rust
+bencher.iter_batched_ref(
+    setup_book,
+    |book| {
+        book.add_limit_order(Side::Buy, black_box(10001), black_box(10))
+            .unwrap();
+    },
+    BatchSize::PerIteration,
+);
+```
+
+Criterion builds the fixture before timing, lends the closure a mutable reference, and drops the book afterward. The example times a buy that fills one ten-unit ask and removes its empty price level. Vary the price and quantity to see how the cost changes as the engine does more work.
+
+
+| Operation | Estimate | 95% interval |
+| --- | --- | --- |
+| Join an existing bid queue | 41.4 ns | 41.2–41.7 ns |
+| Partially fill one resting order | 52.3 ns | 51.0–54.1 ns |
+| Fill one order and remove its level | 133.6 ns | 130.9–136.5 ns |
+| Fill orders across five ask levels | 417.7 ns | 410.0–428.7 ns |
+| Cancel one resting order | 28.0 ns | 27.3–28.9 ns |
+
+These are in-process estimates from an Apple M4 running Rust 1.92.0 and Criterion 0.5.1, with 100 samples per case. Each fixture was recently built and likely cache-hot. Some build activity overlapped the run. The intervals describe the benchmark estimates, and the cancellation row covers the call that marks the order cancelled. A later match does the queue cleanup.
+
+Run the same baseline from the Trading Sim checkout. You only need the benchmark process.
+
+      
+```sh
+cargo bench -p engine --bench orderbook_benchmark --locked -- --save-baseline insertion-v1
+```
+
+The full fill took 133.6 ns, and the five-level sweep took 417.7 ns. Both figures measure the order-book call on this fixture. The sweep makes the engine visit five prices, record five fills, and remove five emptied levels. These cases show how the cost changes with the work the book does. A comparison with a vector or heap would need to run the same workload against both implementations.
+
+[Trading Sim order book](https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/book.rs) · [Benchmark methodology and raw results](https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md)

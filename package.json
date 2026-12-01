@@ -2,10 +2,13 @@
   "name": "byte39",
   "private": true,
   "scripts": {
-    "build": "tailwindcss -i ./src/site.css -o ./dist/site.css --minify"
+    "build": "node src/build-content.mjs && tailwindcss -i ./src/site.css -o ./dist/site.css --minify"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.5",
-    "tailwindcss": "4.3.5"
+    "highlight.js": "^11.12.0",
+    "markdown-it": "^15.0.3",
+    "tailwindcss": "4.3.5",
+    "yaml": "^2.9.1"
   }
 }

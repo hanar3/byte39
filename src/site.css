@@ -61,3 +61,60 @@
     @apply bg-accent text-[#101719];
   }
 }
+
+@layer components {
+  .research-article > * + * {
+    @apply mt-4;
+  }
+  .research-article :is(h2, h3, h4) {
+    @apply mt-7 font-bold tracking-[-.025em];
+  }
+  .research-article h2 {
+    @apply text-[1.3rem];
+  }
+  .research-article > p {
+    @apply text-[1.0625rem];
+  }
+  .research-article code {
+    @apply font-mono text-[.9em];
+  }
+  .research-article :not(pre) > code {
+    @apply rounded-sm bg-code px-1;
+  }
+  .research-article pre {
+    @apply overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed;
+  }
+  .research-article .table-scroll {
+    @apply overflow-x-auto;
+  }
+  .research-article table {
+    @apply w-full border-collapse text-left text-sm;
+  }
+  .research-article tr {
+    @apply border-b border-line;
+  }
+  .research-article :is(th, td) {
+    @apply py-2 pr-4;
+  }
+  .research-article ul {
+    @apply list-disc pl-6;
+  }
+  .research-article ol {
+    @apply list-decimal pl-6;
+  }
+  .research-article blockquote {
+    @apply border-l-2 border-line pl-4 text-muted;
+  }
+  .research-article :is(.hljs-keyword, .hljs-type, .hljs-built_in, .hljs-meta) {
+    @apply text-code-keyword;
+  }
+  .research-article :is(.hljs-string, .hljs-number, .hljs-literal) {
+    @apply text-code-literal;
+  }
+  .research-article .hljs-comment {
+    @apply text-muted;
+  }
+  .research-article :is(.hljs-title, .hljs-function, .hljs-params .hljs-variable) {
+    @apply text-link;
+  }
+}
