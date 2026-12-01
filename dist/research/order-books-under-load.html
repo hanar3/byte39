@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" class="scroll-pt-4">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A research plan for comparing order book structures, workloads, and execution models in Trading Sim.">
+  <title>Order books under load · byte39</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body class="bg-paper font-sans leading-[1.65] text-ink">
+  <a class="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:bg-paper focus:p-2" href="#main">Skip to content</a>
+  <header class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] flex flex-wrap items-center gap-x-5 gap-y-3 pt-[1.45rem] pb-4">
+    <a class="font-mono text-[1.1rem] leading-[1.2] font-bold tracking-[-.06em] text-ink no-underline" href="/" aria-label="byte39 home">byte<span class="text-link">39</span></a>
+    <nav aria-label="Main navigation" class="ml-auto flex flex-wrap gap-x-4 gap-y-[.4rem] text-[.9rem] max-[24rem]:order-3 max-[24rem]:ml-0 max-[24rem]:w-full [&_a]:text-muted [&_a]:no-underline [&_a:hover]:text-link [&_a:hover]:underline"><a href="/#writing">Research</a><a href="/#projects">Projects</a><a href="/#studio">About</a></nav>
+    <button class="cursor-pointer rounded-sm border border-line bg-transparent px-2 py-1 font-mono text-sm leading-none text-muted hover:border-link hover:text-link max-[24rem]:ml-auto" type="button" aria-label="Use dark theme" hidden data-theme-toggle>Dark</button>
+  </header>
+  <main id="main" class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)]">
+    <article class="mx-auto max-w-[39rem] pt-[clamp(2.4rem,7vw,4rem)] pb-8 [&>*+*]:mt-4 [&>p]:text-[1.0625rem] [&>h2]:mt-7 [&>h2]:text-[1.3rem] [&>h2]:font-bold [&>h2]:tracking-[-.025em] [&_code]:font-mono [&_code]:text-[.9em] [&_p_code]:rounded-sm [&_p_code]:bg-code [&_p_code]:px-1">
+      <header class="mb-[1.6rem] border-b border-line pb-6">
+        <p class="mb-[.6rem] font-mono text-sm leading-normal text-muted">Study protocol · Vitor Moreno</p>
+        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Order books under load<span class="text-link">.</span></h1>
+        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">An experimental study of price-time priority matching with Trading Sim.</p>
+      </header>
+      <p>An exchange’s matching engine decides whether an incoming order trades or joins a queue. That work depends on the shape of the book and on what orders arrive next. I want to measure which design choices matter under specific workloads, using <a href="https://github.com/hanar3/trading-sim">Trading Sim</a> as the testbed.</p>
+      <p class="text-muted">This is a study plan. Comparative results are pending.</p>
+
+      <h2>First experiment: price-level storage</h2>
+      <p><strong>Question.</strong> At what active price-level depth does a sorted vector become slower than a <code>BTreeMap</code> for the same stream of orders and cancellations?</p>
+      <p><strong>Hypothesis.</strong> A sorted vector may do well when there are few active levels and most commands reuse them. If prices move often enough to create and remove levels, shifting entries may change that result. The experiment should find where the crossover occurs, if it occurs at all.</p>
+      <p><strong>Method.</strong> Compare the current tree with a sorted vector of price levels. Keep the per-price FIFO queues, cancellation index, and matching rules fixed. Replay identical seeded command streams across both implementations. Vary the starting depth and how often orders create or clear a price level. Record the depth range and operations that actually occurred during each run.</p>
+      <p><strong>Correctness gate.</strong> Both implementations must produce the same ordered fills, cancellation outcomes, and final book state for each trace. Check those against the existing reference model before timing a run. Run the timing separately so the checks stay outside the measurement.</p>
+      <p><strong>Measurements.</strong> Time replay from the first command to the last, with trace generation and book teardown outside the interval. Report commands per second, per-operation latency from separate instrumented runs, and variation across repeated runs. Record seeds, revisions, workload mix, and machine details with the raw results.</p>
+
+      <h2>Follow-up questions</h2>
+      <ul class="list-disc space-y-2 pl-6">
+        <li><strong>Arrival patterns.</strong> At the same mean offered rate and with the same command sequence, how do evenly spaced, Poisson, and bursty arrivals change queue depth, achieved throughput, and p99 latency from scheduled arrival to completion?</li>
+        <li><strong>Concurrency.</strong> At what load does a single writer beat a concurrent design on one busy book? How does the result change with multiple independent books that can be assigned to separate workers?</li>
+        <li><strong>Deterministic replay.</strong> What does it cost to recover the same ordered fills and final book state when execution is parallel? For independent books, measure per-book determinism separately from the cost of imposing a global event order.</li>
+      </ul>
+
+      <h2>Existing evidence</h2>
+      <p>The current Criterion suite measures individual operations against freshly prepared books. It gives me a starting point for the controls in this study. Stream throughput, queueing, and concurrency comparisons are still open questions. <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Read the baseline methodology</a>.</p>
+    </article>
+  </main>
+  <footer class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] font-mono text-sm leading-normal text-muted mt-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-t border-line pt-[1.4rem] pb-7">
+    <span>© byte39 · São Paulo, Brazil</span>
+    <span class="ml-auto whitespace-nowrap text-link"><span aria-hidden="true">39 / </span><span lang="ja">ミク</span></span>
+  </footer>
+</body>
+</html>
