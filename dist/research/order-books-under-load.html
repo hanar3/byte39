@@ -24,45 +24,126 @@
         <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">One writer for the order book, async I/O around it, and what happens when the rest of the system falls behind.</p>
       </header>
 
-      <p>Say two people are selling at 100. Ana got there first. Bruno is behind her. A buy order arrives for more than Ana is selling, just as she sends a cancellation. If the buy gets to the engine first, Ana trades and Bruno gets whatever is left. If the cancellation gets there first, the buy starts with Bruno. Somewhere in the system, somebody has to decide which command came first.</p>
-      <p>In Trading Sim, that somebody is a single thread. I can have several connections sending orders at once, but they all hand their commands to the same writer. Once a command is dequeued, it gets to change the book before the next one can touch it. That lets me write the matching rules in ordinary Rust and spend the concurrency budget on the work around them.</p>
 
-      <h2>One writer, many connections</h2>
-      <p>The HTTP gateway forwards length-prefixed Protobuf commands over TCP. A Tokio task reads each connection and sends commands into a bounded channel. The matching thread owns the other end and creates the book inside the thread.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// The TCP handler, inside an async task</span>
-<span class="text-code-keyword">if</span> command_tx.<span class="text-link">send</span>(payload).<span class="text-code-keyword">await</span>.<span class="text-link">is_err</span>() {
-    <span class="text-code-keyword">break</span>;
-}
+      <p>Ana is selling three units at 100. Bruno put in a sell order for four at the same price, just after her. I place a limit buy for five units at 100. If my buy reaches the matcher before Ana’s cancellation, I buy three from Ana and two from Bruno. If her cancellation reaches it first, I buy four from Bruno and the last unit stays on the book as a bid. Same orders, different sequence, different trades.</p>
+      <p>That’s the problem I wanted Trading Sim to make concrete. What happens between clicking Buy and seeing a fill? And where does the engine decide whether Ana gets one?</p>
 
-<span class="text-muted">// The matching thread</span>
-<span class="text-code-keyword">let</span> <span class="text-code-keyword">mut</span> book = <span class="text-code-keyword">OrderBook</span>::<span class="text-link">new</span>();
-<span class="text-code-keyword">while</span> <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(command) = command_rx.<span class="text-link">blocking_recv</span>() {
-    <span class="text-muted">// Match or cancel against this thread’s book.</span>
+      <h2>From the browser to the book and back</h2>
+      <p>Trading Sim has a browser UI and three Rust services. The <strong>API gateway</strong> takes HTTP requests from the browser and sends commands to the <strong>matching engine</strong>, which owns the live order book. The engine sends the results to RabbitMQ. A third service, the <strong>persistor</strong>, reads those events and writes them to SQLite. The gateway reads the stored events to build the market view it streams back to the browser.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-text">Commands    Browser → HTTP gateway → matching engine
+Events      Matching engine → RabbitMQ → persistor → SQLite
+Market view SQLite → HTTP gateway → browser</code></pre>
+      <p>For my buy, the gateway checks the input, assigns a <code>client_order_id</code>, and wraps the request in a <code>PlaceLimitOrder</code> message. The HTTP handler tries to put that message on a local queue.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// From the HTTP handler. The log lines are omitted.</span>
+<span class="text-code-keyword">match</span> command_tx.<span class="text-link">try_send</span>(wire_message) {
+    <span class="text-code-keyword">Ok</span>(_) =&gt; <span class="text-code-keyword">HttpResponse</span>::<span class="text-code-keyword">Accepted</span>()
+        .<span class="text-link">json</span>(serde_json::<span class="text-link">json</span>!({<span class="text-code-literal">"client_order_id"</span>: client_order_id})),
+    <span class="text-code-keyword">Err</span>(tokio::sync::mpsc::error::<span class="text-code-keyword">TrySendError</span>::<span class="text-code-keyword">Full</span>(_)) =&gt; {
+        <span class="text-code-keyword">HttpResponse</span>::<span class="text-code-keyword">ServiceUnavailable</span>().<span class="text-link">body</span>(<span class="text-code-literal">"command queue is full"</span>)
+    }
+    <span class="text-code-keyword">Err</span>(_) =&gt; <span class="text-code-keyword">HttpResponse</span>::<span class="text-code-keyword">ServiceUnavailable</span>().<span class="text-link">finish</span>(),
 }</code></pre>
-      <p>Priority across connections follows the order the engine reads from that channel. The thread can check a price, change a maker’s quantity, and remove an empty level without holding a lock across those steps. There’s a ceiling to this design. One busy market still has one matching thread. Independent markets are the natural place to try adding writers, with each pair routed to its own book. Trading Sim currently runs one configured pair.</p>
+      <p>At this point, HTTP 202 means the gateway queued my request. The matching engine may still have to reject it, for example if I asked for a currency pair it doesn’t serve. The matcher copies that ID into its later <code>OrderAccepted</code> event, so the browser can tell which request the engine accepted.</p>
+      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/api-gateway/src/routes/order.rs">Read the gateway order handler</a></p>
+
+      <h2>Who gets to change the book?</h2>
+      <p>A gateway task takes messages off its queue and writes them to TCP. Because TCP gives us a stream of bytes, the sender puts a four-byte length before each Protobuf message. At the engine, each connection gets a Tokio task that reads those frames. Every task has a sender for the same command queue.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> (command_tx, command_rx) = tokio::sync::mpsc::channel::&lt;<span class="text-code-keyword">Payload</span>&gt;(1024);
+<span class="text-code-keyword">let</span> (event_tx, event_rx) = tokio::sync::mpsc::channel::&lt;<span class="text-code-keyword">Payload</span>&gt;(1024);
+<span class="text-code-keyword">let</span> listener =
+    <span class="text-code-keyword">TcpListener</span>::<span class="text-link">bind</span>((config.application.host.<span class="text-link">as_str</span>(), config.application.port)).<span class="text-code-keyword">await</span>?;
+
+<span class="text-code-keyword">let</span> _engine_handle = std::thread::<span class="text-link">spawn</span>(<span class="text-code-keyword">move</span> || {
+    log::<span class="text-link">info</span>!(<span class="text-code-literal">"starting matching engine"</span>);
+    <span class="text-link">matching_engine_loop</span>(command_rx, event_tx, config.application);
+});</code></pre>
+      <p>This is where the two jobs split. The async connection tasks can wait for bytes independently. The new thread takes the queue’s only receiver and creates its own book. Here’s the loop with validation and event sending left out so you can see both places that change the book.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> <span class="text-code-keyword">mut</span> book = <span class="text-code-keyword">OrderBook</span>::<span class="text-link">new</span>();
+
+<span class="text-code-keyword">while</span> <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(command) = command_rx.<span class="text-link">blocking_recv</span>() {
+    <span class="text-code-keyword">match</span> command {
+        <span class="text-code-keyword">Payload</span>::<span class="text-code-keyword">PlaceLimitOrder</span>(order) =&gt; {
+            <span class="text-muted">// In the full loop, the pair and side are checked first.</span>
+            <span class="text-code-keyword">let</span> <span class="text-code-keyword">Ok</span>(side) = <span class="text-code-keyword">Side</span>::<span class="text-link">try_from</span>(order.side) <span class="text-code-keyword">else</span> {
+                <span class="text-code-keyword">continue</span>;
+            };
+            <span class="text-code-keyword">let</span> _ = book.<span class="text-link">add_limit_order</span>(side, order.price, order.quantity);
+        }
+        <span class="text-code-keyword">Payload</span>::<span class="text-code-keyword">CancelOrder</span>(request) =&gt; {
+            <span class="text-code-keyword">let</span> _ = book.<span class="text-link">cancel_order</span>(request.order_id);
+        }
+        _ =&gt; {}
+    }
+}</code></pre>
+      <p>If the receiver hands the thread my buy first, <code>add_limit_order</code> runs before Ana’s cancellation can touch the book. The code that chooses a seller and the code that subtracts the filled quantity both run within that call. There’s no lock to coordinate with a second writer. On two separate TCP connections, the order that matters is the one the matcher reads from its queue.</p>
+      <p>There’s one book for one configured currency pair today. Giving a second pair its own writer would let the two books make progress independently. It wouldn’t speed up an individual book. I’d measure queue wait on a busy pair before deciding that one matching thread is the bottleneck.</p>
+      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/matching_engine.rs">Read the full matching loop</a></p>
 
       <h2>Two ends of the same tree</h2>
       <p>A limit buy says how much I’m willing to pay. The engine starts with the cheapest seller and works up until the buy is filled or the next price is too high. A limit sell works the other way and starts with the highest bidder. Both sides use a <code>BTreeMap</code> from price to <code>VecDeque</code>. The tree answers which price goes first. The queue answers who goes first at that price.</p>
-      <p>Here’s the price selection from the matching loop.</p>
+      <p>Inside <code>match_order</code>, an incoming buy borrows the asks map and an incoming sell borrows the bids map. The same code then picks which end to look at.</p>
       <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> best_price = <span class="text-code-keyword">match</span> taker_order.side {
     <span class="text-code-keyword">Side</span>::Unspecified =&gt; <span class="text-link">panic</span>!(<span class="text-code-literal">"no side unspecied allowed"</span>),
     <span class="text-code-keyword">Side</span>::Buy =&gt; book_to_match.<span class="text-link">keys</span>().<span class="text-link">next</span>().<span class="text-link">cloned</span>(),
     <span class="text-code-keyword">Side</span>::Sell =&gt; book_to_match.<span class="text-link">keys</span>().<span class="text-link">next_back</span>().<span class="text-link">cloned</span>(),
 };</code></pre>
       <p><code>keys()</code> gives me a concrete double-ended iterator over the tree. <code>next_back()</code> takes a key from the high end directly. It doesn’t allocate a reversed list or walk forward through every bid. Rust knows the iterator type at compile time, so the trait call needs no virtual dispatch. That’s the zero-cost part of the abstraction here. The tree still has to find the edge, and the matching loop still looks up the selected price to mutate its queue.</p>
-      <p>Back at price 100, a partial fill leaves Ana at the head of the queue with her remaining quantity. A full fill removes her. If Bruno is still waiting at 100, he’s next. Only when the queue runs out does matching move on to another price. The trade records the resting order’s price, even if the incoming buyer was willing to pay more.</p>
 
-      <h2>Make cancellation cheap now, clean up later</h2>
-      <p>A cancellation comes with an order ID, so searching the ordered price levels would start with the wrong key. A separate <code>HashMap</code> points to the same order as its price queue through an <code>Rc&lt;RefCell&lt;Order&gt;&gt;</code>. The cancel path looks up that handle, marks the order cancelled, and removes its ID from the index. Matching discards the cancelled entry when it reaches the head.</p>
-      <p>That keeps cancellation from having to scan a long queue. It also means cancelled orders can occupy memory until matching reaches them, and the next buyer can pay for several cancellations in one go. Single ownership makes <code>Rc</code> usable here without atomic reference counts, but there are still allocations and runtime borrow checks. Those are costs I’d want to measure before replacing the handles with an arena or making queue removal more elaborate.</p>
+      <p>At 100, the queue is <code>[Ana: 3, Bruno: 4]</code>. The matcher takes its maker, the already resting order, from the front of that queue. My buy is the taker. The fill quantity is the smaller of what I still want and what the maker has left.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust">self.trades_buffer.<span class="text-link">push</span>(<span class="text-code-keyword">Trade</span> {
+    taker_order_id: taker_order.id,
+    maker_order_id: maker_order.id,
+    quantity: trade_quantity,
+    price: maker_order.price,
+});
 
-      <h2>What happens when storage falls behind?</h2>
-      <p>The matching thread emits acceptance, trade, and cancellation events. An async publisher sends them to RabbitMQ and waits for confirmation. A separate consumer commits an event receipt and its corresponding update together in SQLite. If that consumer sees the same event ID and bytes again, it can skip applying the update twice. The browser reads a projection of those persisted events through the gateway, so opening another dashboard doesn’t add work to the book itself.</p>
-      <p>The event channel holds 1,024 messages. If RabbitMQ stops confirming fast enough and that channel fills, the matching thread blocks on its next send. Its command queue can fill in turn, putting pressure back on the TCP readers. The gateway has its own bounded queue and returns HTTP 503 when it’s full. A 202 from the gateway means it queued the command locally. Order acceptance is a separate event from the matcher.</p>
+taker_order.quantity -= trade_quantity;
+maker_order.quantity -= trade_quantity;</code></pre>
+      <p>The first pass records a trade for three at Ana’s price. Her order is empty, so the matcher removes it. My buy still wants two, so Bruno sells two and keeps his place at the front with two left. If both sellers ran out and my buy still had quantity left, the matcher would check the next price. Any quantity it can’t fill within my limit goes on the bid side.</p>
+      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/book.rs">Read the order book implementation</a></p>
+
+      <h2>Cancel by ID, then clean up during matching</h2>
+      <p>Ana cancels by order ID. The order book has a <code>HashMap</code> for that lookup so it can find her without walking the price queues. The map and the queue each hold an <code>Rc&lt;RefCell&lt;Order&gt;&gt;</code> pointing at the same order.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// The cancellation path, after the ID and status checks.</span>
+order.status = <span class="text-code-keyword">OrderStatus</span>::<span class="text-code-keyword">Cancelled</span>;
+self.orders.<span class="text-link">remove</span>(&amp;order_id);</code></pre>
+      <p>Ana’s ID is gone immediately, but her queue entry still points to the cancelled order. When my buy reaches 100, the matcher checks the entry at the front before trading.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> is_ghost = <span class="text-code-keyword">if</span> <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(maker_handle) = price_level_queue.<span class="text-link">front</span>() {
+    maker_handle.<span class="text-link">borrow</span>().status != <span class="text-code-keyword">OrderStatus</span>::<span class="text-code-keyword">Open</span>
+} <span class="text-code-keyword">else</span> {
+    book_to_match.<span class="text-link">remove</span>(&amp;best_price); <span class="text-muted">// level is drained</span>
+    <span class="text-code-keyword">continue</span>;
+};
+
+<span class="text-code-keyword">if</span> is_ghost {
+    price_level_queue.pop_front();
+    continue;
+}</code></pre>
+      <p>Now Bruno is first. My buy takes his four units and leaves a bid for one. The trade-off shows up if a busy queue has many cancellations. The cancel calls each do a lookup, while a later match may have to clear several cancelled entries before it can trade. Entries can also stay in memory if matching never reaches their price. That’s the workload I’d compare against a design that removes an order from its queue at cancellation time.</p>
+
+      <h2>The trade has happened. When can I see it?</h2>
+      <p>After updating the book, the matching thread sends <code>OrderAccepted</code> followed by a <code>TradeOccurred</code> event for each fill. If my buy reached the book first, that’s two trade events, one for Ana and one for Bruno. A separate task reads the event queue, encodes the messages, and publishes them to RabbitMQ. The matcher hands the task the events through a channel.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">for</span> trade in trades {
+    <span class="text-code-keyword">if</span> event_tx
+        .<span class="text-link">blocking_send</span>(<span class="text-code-keyword">Payload</span>::<span class="text-code-keyword">TradeOccurred</span>(<span class="text-code-keyword">TradeOccurred</span> {
+            taker_order_id: trade.taker_order_id,
+            maker_order_id: trade.maker_order_id,
+            price: trade.price,
+            quantity: trade.quantity,
+        }))
+        .<span class="text-link">is_err</span>()
+    {
+        <span class="text-code-keyword">return</span>;
+    }
+}</code></pre>
+      <p>Notice <code>blocking_send</code>. The channel holds up to 1,024 events. If RabbitMQ confirmations slow down, the publisher drains the queue more slowly. Once it fills, the matcher waits on this send and stops taking commands. That can fill the engine’s command queue and make the TCP readers wait too. If the gateway eventually fills its own queue, the next HTTP request gets the 503 from the handler above.</p>
+      <p>On the other side of RabbitMQ, the persistor writes each event receipt and its data change in one SQLite transaction. It acknowledges the delivery after that transaction commits. If it crashes after committing but before acknowledging, RabbitMQ can deliver the event again. The stored receipt lets the persistor recognize the same event ID and bytes and skip the second write. The gateway’s browser view reads from the persisted side, so it can lag behind the live book.</p>
+      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/message-persistor/src/amqp_receiver.rs">Read the persistor transaction and acknowledgement</a></p>
       <p>There’s a gap between changing the in-memory book and publishing the events. A crash in that gap can lose an update, and the engine can’t reconstruct its book after restart today. Deduplicating events in SQLite helps with consumer redelivery. Making the matcher recoverable would take a durable sequence of commands or state transitions and a way to rebuild from it.</p>
 
       <h2>How I check the matching rules</h2>
-      <p>The engine tests exercise FIFO, maker-price execution, partial fills, cancellations, and quantity conservation. There’s also a deterministic 4,000-command workload checked against a separate vector-based book. The vector version can afford to do straightforward searches. Its job is to give the tree-and-queue version something simple to disagree with when I change the implementation.</p>
+      <p>I test the engine against a second order book built from a plain vector. That book can search the whole vector for the best eligible order. The test runs eight seeded sequences of 500 commands each. Both books get the same placements and cancellations, and the test compares their trades and resting orders. This gives me a way to check a change to how the tree or queues work without updating a pile of hand-written expected results.</p>
+      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/tests/order_book.rs">Read the reference-model test</a></p>
       <p>The next scaling question I’d put to this design is what a burst does to queue wait and end-to-end latency when broker confirmations slow down. That’s a different experiment from timing how long it takes the tree to match an order, and it would show where the single writer actually starts waiting.</p>
       <p><a href="https://github.com/hanar3/trading-sim/tree/1c4ced3276e5d5348901b182fb55db5fdb62f9f6">Trading Sim source</a> · <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Order-book benchmarks</a> · <a href="https://doc.rust-lang.org/std/iter/trait.DoubleEndedIterator.html">Rust’s double-ended iterator</a></p>
     </article>
