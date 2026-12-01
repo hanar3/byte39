@@ -113,24 +113,29 @@ impl Book {
 }
 ```
 
-The line I like here is `opposite.keys().next_back()`. The price lookup uses the same `BTreeMap` in both directions. `keys().next()` takes the lowest ask and `keys().next_back()` takes the highest bid. The iterator goes straight to the requested end of the tree without collecting or reversing the keys. Rust knows the iterator type at compile time, so the call uses static dispatch. A fresh tree iterator still has to find the edge, and `get_mut` looks up the selected price’s queue.
+The line I like here is `opposite.keys().next_back()`. A sell needs the highest bid, and a buy needs the lowest ask. The same iterator gives me both. So what does Rust actually do when I ask it to start at the back?
 
-What does that look like in assembly? For a smaller example, I compiled both directions of `VecDeque::Iter<u64>` with Rust 1.92.0 and `-O`. A deque iterator tracks up to two slices of the ring buffer. Once it finds a non-empty slice, stepping forward or backward changes a boundary pointer by eight bytes. [Godbolt comparison](https://godbolt.org/z/W54G1Pz7s)
+I compiled both lookups on x86-64 with Rust 1.92.0 and `-O`. Here are the loops that descend the tree one level at a time. [Full Godbolt output](https://godbolt.org/z/MGj85TYEG)
 
 ```asm
-; next(): return the old front pointer, advance by one u64
-lea  rcx, [rax + 8]
-mov  qword ptr [rdi], rcx
-ret
+; keys().next() follows the leftmost child.
+.LBB1_7:
+        mov     rcx, qword ptr [rcx + 456]
+        inc     rsi
+        cmp     rdx, rsi
+        jne     .LBB1_7
+        mov     rdx, rax
 
-; next_back(): move the back pointer by one u64, return it
-add  rcx, -8
-mov  rax, rcx
-mov  qword ptr [rdi + 24], rcx
-ret
+; keys().next_back() follows the rightmost child.
+.LBB0_7:
+        movzx   edi, word ptr [rcx + 450]
+        mov     rcx, qword ptr [rcx + 8*rdi + 456]
+        inc     rsi
+        cmp     rax, rsi
+        jne     .LBB0_7
 ```
 
-These are the successful paths after the boundary checks. The deque can switch to its other slice when it hits a boundary, so either step still takes O(1) work without walking the elements. Pretty neat! The tree lookup above still has its own cost.
+On the way left, Rust loads the child pointer at a fixed offset. On the way right, it reads how many keys are in the node and uses that number to index the last child pointer. There’s a little extra work per level on the right, but both lookups follow a single path. `next_back()` can reach the highest price without scanning or reversing all the keys. The lookup still depends on the height of the tree, and the matching code still has to look up the queue for that price.
 
 Here’s the five-unit buy from the start. Put this inside `main` with the types and loop above to run it.
 
