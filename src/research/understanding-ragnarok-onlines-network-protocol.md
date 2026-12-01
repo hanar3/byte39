@@ -67,13 +67,35 @@ struct MapPosition {
 
 One thing I wanted to keep clear in the Rust code was where a packet ends. TCP gives us a stream. The client can send five bytes for a walk and follow them immediately with another request. A read can return part of the walk or bytes from both requests. Our decoder reads the opcode, then uses `read_exact` to take just the three bytes that belong to this body. Deku, the library that turns the packed bytes into a struct, reads from that little buffer. For example, one test feeds the reader `c0 01 | c9 08 | 5f 03 27 4b f0` as one stream. The first two packets ask about playtime and the cash-shop catalog. Each consumes just its two opcode bytes, so the next read still starts at `5f 03` and produces `Move(157, 191)`. [Packet framing and map request decoder](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/protocol/v20260219.rs)
 
-## A destination is only a request
+## What the server sends back
 
-Say I click a tile on the other side of a wall. The packet still contains a perfectly valid pair of coordinates. Whether I can walk there depends on where I am and what’s on the map. Rust Athena can load Prontera’s walkability data from a local rAthena map cache. The map loop uses that data to look for a route and schedules when my character will reach each tile.
+We’ve read `5f 03 27 4b f0` and got a `Move(157, 191)`. The connection handler hands those coordinates to the map loop. I’m still at `(156, 191)` as far as the server is concerned. Before it can tell my client to start walking, it has to check whether I can get to that next tile.
 
-Here’s the part I like. By the time the map loop gets a `Move(x, y)`, it can work entirely in tiles and routes. The packet decoder knows that X takes 10 bits. The terrain code knows whether the tile can be crossed. I can change how the server checks a route without touching how it reads those five bytes.
+```rust
+let player = self.players.get_mut(&account)?;
+if !player.is_loaded() || !player.steps.is_empty() {
+    return None;
+}
+let source = player.tile;
+let route = terrain.route(source, target)?;
+```
 
-Once the server accepts the walk, it tells my client where I started, where I’m going, and when the walk started according to the server’s clock. It also tells nearby players that my character is moving. Their clients may have just gained sight of me, so their message carries my appearance as well as the movement. All I did was click, but the server had to decide what each client needed to know. [Map movement and observer updates](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L379-L410)
+For example, if that tile is open, the route contains one step, `[(157, 191)]`. The map loop adds it to my player’s queue with an arrival time 150 milliseconds from now. It can tell my client to draw the walk right away and update the server-side tile when the step is due.
+
+Now imagine the tile contains a wall. We could send the exact same five bytes and the decoder would still get `(157, 191)`. This time `terrain.route` returns `None` and the `?` exits before we schedule a step or send the walk confirmation. There’s also an early return if I’ve already got steps in my queue. Clicking twice while a walk is in progress won’t replace it in this version. [Route checks and walk scheduling](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L379-L410)
+
+> **Screenshot placeholder** · My character in Prontera, one tile before the walk, with the mouse cursor over the adjacent tile I’m about to click.
+
+When the server accepts the walk, here’s what goes back to my client. These are the bytes from the same protocol test as the five-byte request.
+
+```text
+87 00 | 78 56 34 12 | 27 0b f2 74 bf 88
+opcode  start tick    packed route
+```
+
+`87 00` is the little-endian opcode `0x0087`. The next four bytes give the server’s starting tick, `0x12345678` in this test. The last six pack four 10-bit coordinates and two 4-bit sub-tile offsets. They tell the client to draw a walk from `(156, 191)` to `(157, 191)`, with the offsets both set to 8, the center of a tile. The request only needed the destination. The reply gives my client both ends and a time to start. [Walk reply encoder and protocol test](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/protocol/v20260219.rs#L1095-L1105)
+
+If someone’s standing nearby, the same walk also produces a separate update for their client. They get the moving character’s appearance and route so they can draw me walking, even if I just came into view. [Observer update](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L406-L409)
 
 ## What made this more fun the second time
 
