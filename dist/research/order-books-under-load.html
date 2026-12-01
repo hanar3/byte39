@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build a price-time order book, run it on one thread per instrument, and measure how long matching takes.">
-  <title>Building a robust, scalable trading engine in Rust · byte39</title>
+  <meta name="description" content="Build a price-time matching loop from a small example, then benchmark the work it does.">
+  <title>Building a fast order book in Rust · byte39</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/site.css">
@@ -20,113 +20,119 @@
     <article class="mx-auto max-w-[39rem] pt-[clamp(2.4rem,7vw,4rem)] pb-8 [&>*+*]:mt-4 [&>p]:text-[1.0625rem] [&>h2]:mt-7 [&>h2]:text-[1.3rem] [&>h2]:font-bold [&>h2]:tracking-[-.025em] [&_code]:font-mono [&_code]:text-[.9em] [&_p_code]:rounded-sm [&_p_code]:bg-code [&_p_code]:px-1">
       <header class="mb-[1.6rem] border-b border-line pb-6">
         <p class="mb-[.6rem] font-mono text-sm leading-normal text-muted">Engineering notes · Vitor Moreno</p>
-        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Building a robust, scalable trading engine in Rust</h1>
-        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">Build a price-time order book, run it on one thread per instrument, and measure how long matching takes.</p>
+        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Building a fast order book in Rust</h1>
+        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">Build a price-time matching loop from a small example, then benchmark the work it does.</p>
       </header>
 
 
-      <p>I started Trading Sim with a number in mind. I wanted the work of matching a trade to take hundreds of nanoseconds. The part I wanted to time was small enough to point to in the code. Take an order, find who it trades with, update the book, and record the fills.</p>
-      <p>Ana is selling three units at 100. Bruno put in a sell order for four at the same price, just after her. I place a limit buy for five units at 100. If my buy reaches the matcher before Ana’s cancellation, I buy three from Ana and two from Bruno. If her cancellation reaches it first, I buy four from Bruno and the last unit stays on the book as a bid. Same orders, different sequence, different trades.</p>
-      <p>That example gives us two rules to implement. At different prices, give the buyer the cheapest seller first. At the same price, give the earlier seller priority. Then make sure a cancellation can’t change the book halfway through a fill.</p>
 
-      <h2>1. Give each book one writer</h2>
-      <p>Start with one instrument, such as BTC/USD. Give its order book to one thread. TCP connection handlers send commands into a shared queue. The thread reads them one at a time, and the book lives inside the matching loop.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> (command_tx, command_rx) = tokio::sync::mpsc::channel::&lt;<span class="text-code-keyword">Payload</span>&gt;(1024);
-<span class="text-code-keyword">let</span> (event_tx, event_rx) = tokio::sync::mpsc::channel::&lt;<span class="text-code-keyword">Payload</span>&gt;(1024);
-<span class="text-code-keyword">let</span> listener =
-    <span class="text-code-keyword">TcpListener</span>::<span class="text-link">bind</span>((config.application.host.<span class="text-link">as_str</span>(), config.application.port)).<span class="text-code-keyword">await</span>?;
+      <p>I started Trading Sim to see whether I could match a trade in hundreds of nanoseconds. The first thing to build was the order book. Give it a buy or sell order, and it should find who trades, update the quantities, and leave any unfilled part waiting at its limit price.</p>
 
-<span class="text-code-keyword">let</span> _engine_handle = std::thread::<span class="text-link">spawn</span>(<span class="text-code-keyword">move</span> || {
-    log::<span class="text-link">info</span>!(<span class="text-code-literal">"starting matching engine"</span>);
-    <span class="text-link">matching_engine_loop</span>(command_rx, event_tx, config.application);
-});</code></pre>
-      <p>Each connection can wait for incoming bytes independently. The matcher takes the queue’s only receiver, so only one command at a time can reach the book. Here’s the loop with validation and event sending left out so you can see both places that change the book.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> <span class="text-code-keyword">mut</span> book = <span class="text-code-keyword">OrderBook</span>::<span class="text-link">new</span>();
+      <h2>Start with three sell orders</h2>
+      <p>Ana offers three units at 100. Bruno offers four at 100 a moment later. Carla offers two at 101. Now a buyer asks for five units and is willing to pay up to 100.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-text">Price   Orders, oldest first
+  100   Ana (3) → Bruno (4)
+  101   Carla (2)</code></pre>
+      <p>The buyer trades three with Ana and two with Bruno, both at 100. Bruno stays at the front with two units left. Carla is still waiting at 101. That’s price-time priority. A buy takes the cheapest sell price first. At the same price, it takes the oldest order first. A sell follows the same rule in the other direction, starting with the highest buy price.</p>
+      <p>Try changing the buy to eight units with the same limit. It takes all seven units at 100. The next seller wants 101, so the eighth unit waits as a bid at 100. That gives us the three outcomes the loop needs to handle. Fill an order, move to another seller, or leave the remainder on the book.</p>
 
-<span class="text-code-keyword">while</span> <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(command) = command_rx.<span class="text-link">blocking_recv</span>() {
-    <span class="text-code-keyword">match</span> command {
-        <span class="text-code-keyword">Payload</span>::<span class="text-code-keyword">PlaceLimitOrder</span>(order) =&gt; {
-            <span class="text-muted">// In the full loop, the pair and side are checked first.</span>
-            <span class="text-code-keyword">let</span> <span class="text-code-keyword">Ok</span>(side) = <span class="text-code-keyword">Side</span>::<span class="text-link">try_from</span>(order.side) <span class="text-code-keyword">else</span> {
-                <span class="text-code-keyword">continue</span>;
+      <h2>Give each price its own queue</h2>
+      <p>A flat vector is a good first implementation. To find the best eligible seller in an unsorted vector, though, you have to look through the resting orders. A priority heap can get you to the best order without that scan, but then the heap key also has to encode arrival order. I used a tree for prices and a queue per price. A new order at an existing price just joins the back of that queue.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">use</span> std::collections::{<span class="text-code-keyword">BTreeMap</span>, <span class="text-code-keyword">VecDeque</span>};
+
+<span class="text-code-keyword">enum</span> <span class="text-code-keyword">Side</span> { <span class="text-code-keyword">Buy</span>, <span class="text-code-keyword">Sell</span> }
+
+<span class="text-code-keyword">struct</span> <span class="text-code-keyword">Order</span> {
+    id: u64,
+    remaining: u64,
+}
+
+<span class="text-code-keyword">struct</span> <span class="text-code-keyword">Fill</span> {
+    maker_id: u64,
+    price: u64,
+    quantity: u64,
+}
+
+#[<span class="text-link">derive</span>(<span class="text-code-keyword">Default</span>)]
+<span class="text-code-keyword">struct</span> <span class="text-code-keyword">Book</span> {
+    bids: <span class="text-code-keyword">BTreeMap</span>&lt;u64, <span class="text-code-keyword">VecDeque</span>&lt;<span class="text-code-keyword">Order</span>&gt;&gt;,
+    asks: <span class="text-code-keyword">BTreeMap</span>&lt;u64, <span class="text-code-keyword">VecDeque</span>&lt;<span class="text-code-keyword">Order</span>&gt;&gt;,
+}</code></pre>
+      <p><code>BTreeMap</code> keeps the distinct prices in order. If 1,000 sellers all offer at 100, the asks map has one entry for 100. <code>VecDeque</code> lets us append at the back and remove from the front without shifting the orders in between. The matching loop can then fill several orders at one price before it has to look for another price.</p>
+
+      <h2>Build the loop</h2>
+      <p>Pick a side of the book to trade against. Find its best price and check it against the incoming limit. At that price, take the smaller of the incoming quantity and the quantity at the front of the queue. Remove a maker only when it’s filled, and remove the price only when its queue is empty.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">impl</span> <span class="text-code-keyword">Book</span> {
+    <span class="text-code-keyword">fn</span> <span class="text-link">place</span>(&amp;<span class="text-code-keyword">mut</span> <span class="text-code-keyword">self</span>, side: <span class="text-code-keyword">Side</span>, id: u64, limit: u64, <span class="text-code-keyword">mut</span> qty: u64)
+        -&gt; <span class="text-code-keyword">Vec</span>&lt;<span class="text-code-keyword">Fill</span>&gt;
+    {
+        <span class="text-code-keyword">let</span> (opposite, own) = <span class="text-code-keyword">match</span> side {
+            <span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Buy</span> =&gt; (&amp;<span class="text-code-keyword">mut</span> <span class="text-code-keyword">self</span>.asks, &amp;<span class="text-code-keyword">mut</span> <span class="text-code-keyword">self</span>.bids),
+            <span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Sell</span> =&gt; (&amp;<span class="text-code-keyword">mut</span> <span class="text-code-keyword">self</span>.bids, &amp;<span class="text-code-keyword">mut</span> <span class="text-code-keyword">self</span>.asks),
+        };
+        <span class="text-code-keyword">let</span> <span class="text-code-keyword">mut</span> fills = <span class="text-code-keyword">Vec</span>::<span class="text-link">new</span>();
+
+        <span class="text-code-keyword">while</span> qty &gt; 0 {
+            <span class="text-code-keyword">let</span> best = <span class="text-code-keyword">match</span> side {
+                <span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Buy</span> =&gt; opposite.<span class="text-link">keys</span>().<span class="text-link">next</span>().<span class="text-link">copied</span>(),
+                <span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Sell</span> =&gt; opposite.<span class="text-link">keys</span>().<span class="text-link">next_back</span>().<span class="text-link">copied</span>(),
             };
-            <span class="text-code-keyword">let</span> _ = book.<span class="text-link">add_limit_order</span>(side, order.price, order.quantity);
+            <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(price) = best <span class="text-code-keyword">else</span> { <span class="text-code-keyword">break</span> };
+            <span class="text-code-keyword">let</span> crosses = <span class="text-code-keyword">match</span> side {
+                <span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Buy</span> =&gt; price &lt;= limit,
+                <span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Sell</span> =&gt; price &gt;= limit,
+            };
+            <span class="text-code-keyword">if</span> !crosses {
+                <span class="text-code-keyword">break</span>;
+            }
+
+            <span class="text-code-keyword">let</span> queue = opposite.<span class="text-link">get_mut</span>(&amp;price).<span class="text-link">unwrap</span>();
+            <span class="text-code-keyword">while</span> qty &gt; 0 {
+                <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(maker) = queue.<span class="text-link">front_mut</span>() <span class="text-code-keyword">else</span> { <span class="text-code-keyword">break</span> };
+                <span class="text-code-keyword">let</span> quantity = qty.<span class="text-link">min</span>(maker.remaining);
+
+                fills.<span class="text-link">push</span>(<span class="text-code-keyword">Fill</span> { maker_id: maker.id, price, quantity });
+                qty -= quantity;
+                maker.remaining -= quantity;
+                <span class="text-code-keyword">if</span> maker.remaining == 0 {
+                    queue.<span class="text-link">pop_front</span>();
+                }
+            }
+            <span class="text-code-keyword">if</span> queue.<span class="text-link">is_empty</span>() {
+                opposite.<span class="text-link">remove</span>(&amp;price);
+            }
         }
-        <span class="text-code-keyword">Payload</span>::<span class="text-code-keyword">CancelOrder</span>(request) =&gt; {
-            <span class="text-code-keyword">let</span> _ = book.<span class="text-link">cancel_order</span>(request.order_id);
+
+        <span class="text-code-keyword">if</span> qty &gt; 0 {
+            own.<span class="text-link">entry</span>(limit).<span class="text-link">or_default</span>().<span class="text-link">push_back</span>(<span class="text-code-keyword">Order</span> { id, remaining: qty });
         }
-        _ =&gt; {}
+        fills
     }
 }</code></pre>
-      <p>If the receiver hands the thread my buy first, <code>add_limit_order</code> runs before Ana’s cancellation can touch the book. The code that chooses a seller and the code that subtracts the filled quantity both run within that call. There’s no lock to coordinate with a second writer. On two separate TCP connections, the order that matters is the one the matcher reads from its queue.</p>
-      <p>Price-time priority needs a clear command order and a FIFO queue at each price. The single writer gives me that command order without making the matching code coordinate with another thread. Across connections, “first” means first in the engine’s queue. Once an order rests at a price, later orders at that price go behind it.</p>
-      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/matching_engine.rs">Read the full matching loop</a></p>
+      <p>The line I like here is <code>opposite.keys().next_back()</code>. The keys iterator can yield from either end of the same tree. A sell can get the highest bid without reversing or collecting the keys, and Rust knows the concrete iterator type at compile time. The iterator abstraction adds no virtual dispatch. The tree still has to find the edge, and <code>get_mut</code> still has to find the queue for that price.</p>
+      <p>Here’s the five-unit buy from the start. Put this inside <code>main</code> with the types and loop above to run it.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> <span class="text-code-keyword">mut</span> book = <span class="text-code-keyword">Book</span>::<span class="text-link">default</span>();
+book.<span class="text-link">place</span>(<span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Sell</span>, 1, 100, 3); <span class="text-muted">// Ana</span>
+book.<span class="text-link">place</span>(<span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Sell</span>, 2, 100, 4); <span class="text-muted">// Bruno</span>
+book.<span class="text-link">place</span>(<span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Sell</span>, 3, 101, 2); <span class="text-muted">// Carla</span>
 
-      <h2>2. Put price and time in the data structure</h2>
-      <p>A limit buy says how much I’m willing to pay. The engine starts with the cheapest seller and works up until the buy is filled or the next price is too high. A limit sell works the other way and starts with the highest bidder. Both sides use a <code>BTreeMap</code> from price to <code>VecDeque</code>. The tree answers which price goes first. The queue answers who goes first at that price.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// From OrderBook. The remaining fields are omitted.</span>
-<span class="text-code-keyword">pub struct</span> OrderBook {
-    <span class="text-code-keyword">pub</span> bids: BTreeMap&lt;Price, VecDeque&lt;OrderHandle&gt;&gt;,
-    <span class="text-code-keyword">pub</span> asks: BTreeMap&lt;Price, VecDeque&lt;OrderHandle&gt;&gt;,
-    <span class="text-code-keyword">pub</span> orders: HashMap&lt;OrderId, OrderHandle&gt;,
-}</code></pre>
-      <p>When an order has quantity left after matching, <code>entry(price).or_insert_with(VecDeque::new)</code> gives it a queue even if it’s the first order at that price. <code>push_back</code> puts it behind any orders already there. Matching reads from <code>front</code>. Those two ends of the queue are what enforce time priority.</p>
-      <p>Inside <code>match_order</code>, an incoming buy borrows the asks map and an incoming sell borrows the bids map. The same code then picks which end to look at.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> best_price = <span class="text-code-keyword">match</span> taker_order.side {
-    <span class="text-code-keyword">Side</span>::Unspecified =&gt; <span class="text-link">panic</span>!(<span class="text-code-literal">"no side unspecied allowed"</span>),
-    <span class="text-code-keyword">Side</span>::Buy =&gt; book_to_match.<span class="text-link">keys</span>().<span class="text-link">next</span>().<span class="text-link">cloned</span>(),
-    <span class="text-code-keyword">Side</span>::Sell =&gt; book_to_match.<span class="text-link">keys</span>().<span class="text-link">next_back</span>().<span class="text-link">cloned</span>(),
-};</code></pre>
-      <p><code>keys()</code> gives me a concrete double-ended iterator over the tree. <code>next_back()</code> takes a key from the high end directly. It doesn’t allocate a reversed list or walk forward through every bid. Rust knows the iterator type at compile time, so the trait call needs no virtual dispatch. That’s the zero-cost part of the abstraction here. The tree still has to find the edge, and the matching loop still looks up the selected price to mutate its queue.</p>
+<span class="text-code-keyword">let</span> fills = book.<span class="text-link">place</span>(<span class="text-code-keyword">Side</span>::<span class="text-code-keyword">Buy</span>, 4, 100, 5);
+<span class="text-link">assert_eq</span>!(fills[0].maker_id, 1);
+<span class="text-link">assert_eq</span>!((fills[0].price, fills[0].quantity), (100, 3));
+<span class="text-link">assert_eq</span>!(fills[1].maker_id, 2);
+<span class="text-link">assert_eq</span>!((fills[1].price, fills[1].quantity), (100, 2));</code></pre>
 
-      <p>At 100, the queue is <code>[Ana: 3, Bruno: 4]</code>. The matcher takes its maker, the already resting order, from the front of that queue. My buy is the taker. The fill quantity is the smaller of what I still want and what the maker has left. The engine stops before this step if the best available price is outside my limit.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> trade_quantity = taker_order.quantity.<span class="text-link">min</span>(maker_order.quantity);
-<span class="text-muted">// The debug log is omitted.</span>
-self.trades_buffer.<span class="text-link">push</span>(<span class="text-code-keyword">Trade</span> {
-    taker_order_id: taker_order.id,
-    maker_order_id: maker_order.id,
-    quantity: trade_quantity,
-    price: maker_order.price,
-});
-
-taker_order.quantity -= trade_quantity;
-maker_order.quantity -= trade_quantity;</code></pre>
-      <p>The first pass records a trade for three at Ana’s price. Her order is empty, so the matcher removes it. My buy still wants two, so Bruno sells two and keeps his place at the front with two left. If both sellers ran out and my buy still had quantity left, the matcher would check the next price. Any quantity it can’t fill within my limit goes on the bid side.</p>
-      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/book.rs">Read the order book implementation</a></p>
-
-      <h2>3. Cancel by ID and clean up as you match</h2>
-      <p>Ana cancels by order ID. The order book has a <code>HashMap</code> for that lookup so it can find her without walking the price queues. The map and the queue each hold an <code>Rc&lt;RefCell&lt;Order&gt;&gt;</code> pointing at the same order. <code>Rc</code> shares the handle within the matching thread without atomic reference counts. <code>RefCell</code> lets the thread mutate the order through either handle and checks the borrow at runtime. Each order still needs a heap allocation.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// The cancellation path, after the ID and status checks.</span>
+      <h2>What Trading Sim adds to the book</h2>
+      <p>The small example returns a fresh <code>Vec&lt;Fill&gt;</code> each time. Trading Sim keeps a trade buffer on the book, clears it at the start of each match, and lends the caller the results. That keeps the capacity available for the next order. A bigger sweep can still grow the buffer.</p>
+      <p>Trading Sim also needs to cancel by order ID. The tree can find a price, but it can’t find Ana from her ID alone. A <code>HashMap&lt;OrderId, OrderHandle&gt;</code> gives the book that lookup. Her price queue and the index share an <code>Rc&lt;RefCell&lt;Order&gt;&gt;</code>. That costs a heap allocation and checked borrows, but both lookups reach the same order. The cancellation marks it and removes its ID from the index.</p>
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// After looking up the order by ID and checking that it is open.</span>
 order.status = <span class="text-code-keyword">OrderStatus</span>::<span class="text-code-keyword">Cancelled</span>;
-self.orders.<span class="text-link">remove</span>(&amp;order_id);</code></pre>
-      <p>Ana’s ID is gone immediately, but her queue entry still points to the cancelled order. When my buy reaches 100, the matcher checks the entry at the front before trading.</p>
-      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> is_ghost = <span class="text-code-keyword">if</span> <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(maker_handle) = price_level_queue.<span class="text-link">front</span>() {
-    maker_handle.<span class="text-link">borrow</span>().status != <span class="text-code-keyword">OrderStatus</span>::<span class="text-code-keyword">Open</span>
-} <span class="text-code-keyword">else</span> {
-    book_to_match.<span class="text-link">remove</span>(&amp;best_price); <span class="text-muted">// level is drained</span>
-    <span class="text-code-keyword">continue</span>;
-};
+<span class="text-code-keyword">self</span>.orders.<span class="text-link">remove</span>(&amp;order_id);</code></pre>
+      <p>When matching reaches a cancelled order at the front, it pops the entry and tries again. That means cancellation avoids searching the middle of a queue. It also means the next match can inherit the cleanup from several cancellations. If Ana cancels first, the example buy skips her, takes four from Bruno, and leaves a bid for one at 100.</p>
+      <p>The implementation has a reference-model test, too. It runs the same seeded placements and cancellations through the indexed book and a simpler vector-based book, then compares trades and resting orders. I can change how the book finds an order and still check that it picks the same winner.</p>
 
-<span class="text-code-keyword">if</span> is_ghost {
-    price_level_queue.pop_front();
-    continue;
-}</code></pre>
-      <p>Now Bruno is first. My buy takes his four units and leaves a bid for one. The trade-off shows up if a busy queue has many cancellations. The cancel calls each do a lookup, while a later match may have to clear several cancelled entries before it can trade. Entries can also stay in memory if matching never reaches their price. That’s the workload I’d compare against a design that removes an order from its queue at cancellation time.</p>
-
-      <h2>4. Send out events and keep matching</h2>
-      <p>The matcher accepts and cancels orders, updates the book, and sends events. It hands <code>OrderAccepted</code>, <code>TradeOccurred</code>, and <code>OrderCancelled</code> to a separate publisher task that talks to RabbitMQ. The order book itself is plain Rust and has no broker or database connection.</p>
-      <p>The event channel holds 1,024 messages. If the publisher falls behind and the channel fills, the matcher’s <code>blocking_send</code> waits for space. That keeps the queue bounded. It also means broker delays can affect matching under load, even though broker I/O runs in its own task.</p>
-
-      <h2>5. Add instruments and route outside the book</h2>
-      <p>Trading Sim runs one configured pair today. To add ETH/USD alongside BTC/USD, I’d start another engine instance with its own book, command queue, and writer. The gateway would route each command by instrument, including cancellations. Both books could make progress independently. Adding instances for more instruments leaves one writer in charge of each book.</p>
-      <p>The <strong>API gateway</strong> is the public HTTP interface. It forwards orders and cancellations to the engine and streams the market view to browsers with server-sent events. I’d put routing and any load-balancing policy at that boundary. In particular, commands for one instrument must reach the same owner to share one book and one queue.</p>
-      <p>The <strong>message persistor</strong> has one job. It reads RabbitMQ messages and writes the corresponding updates to SQLite. The gateway builds its market view from those stored events. The matcher still holds its live state in memory. Restart recovery would need a durable record the engine can replay to reconstruct that state.</p>
-
-      <h2>How I check the matching rules</h2>
-      <p>I test the engine against a second order book built from a plain vector. That book can search the whole vector for the best eligible order. The test runs eight seeded sequences of 500 commands each. Both books get the same placements and cancellations, and the test compares their trades and resting orders. This gives me a way to check a change to how the tree or queues work without updating a pile of hand-written expected results.</p>
-      <p class="text-sm"><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/tests/order_book.rs">Read the reference-model test</a></p>
-      <h2>6. Benchmark the work the book actually does</h2>
-      <p>I wanted to know how long a fill takes in the matcher. I started with a fresh book for each iteration, with 1,000 bids and 1,000 asks and one order for ten units at each price. That lets me repeat the same trade without the previous iteration changing who is waiting in the book.</p>
+      <h2>Benchmark the matching loop</h2>
+      <p>I benchmarked the Trading Sim implementation from <code>engine/src/book.rs</code>. The small example above explains the matching rules. The benchmark starts each iteration with a fresh book containing 1,000 bid prices and 1,000 ask prices, with one order for ten units at each price. Resetting the book gives each iteration the same starting state.</p>
       <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust">bencher.<span class="text-link">iter_batched_ref</span>(
     setup_book,
     |book| {
@@ -152,8 +158,8 @@ self.orders.<span class="text-link">remove</span>(&amp;order_id);</code></pre>
       <p>These are in-process estimates from an Apple M4 running Rust 1.92.0 and Criterion 0.5.1, with 100 samples per case. Each fixture was recently built and likely cache-hot. Some build activity overlapped the run. The intervals describe the benchmark estimates, and the cancellation row covers the call that marks the order cancelled. A later match does the queue cleanup.</p>
       <p>Run the same baseline from the Trading Sim checkout. You only need the benchmark process.</p>
       <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-sh">cargo bench -p engine --bench orderbook_benchmark --locked -- --save-baseline insertion-v1</code></pre>
-      <p>The single fill and five-level sweep both fit the nanosecond target on this fixture. To see how the whole system behaves, I’d run a burst of orders through the gateway and measure queue wait, matching time, and time until the fill appears in the market stream. Those measurements would tell me where to spend the next round of work.</p>
-      <p><a href="https://github.com/hanar3/trading-sim/tree/1c4ced3276e5d5348901b182fb55db5fdb62f9f6">Trading Sim source</a> · <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Order-book benchmarks</a> · <a href="https://doc.rust-lang.org/std/iter/trait.DoubleEndedIterator.html">Rust’s double-ended iterator</a></p>
+      <p>The full fill took 133.6 ns, and the five-level sweep took 417.7 ns. Both figures measure the order-book call on this fixture. The sweep makes the engine visit five prices, record five fills, and remove five emptied levels. These cases show how the cost changes with the work the book does. A comparison with a vector or heap would need to run the same workload against both implementations.</p>
+      <p><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/book.rs">Trading Sim order book</a> · <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Benchmark methodology and raw results</a></p>
     </article>
   </main>
   <footer class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] font-mono text-sm leading-normal text-muted mt-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-t border-line pt-[1.4rem] pb-7">
