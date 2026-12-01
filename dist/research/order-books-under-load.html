@@ -23,17 +23,17 @@
         <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Building a fast order book in Rust</h1>
         <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">Build a price-time matching loop from a small example, then benchmark the work it does.</p>
       </header>
-      <p>I started Trading Sim to see whether I could match a trade in hundreds of nanoseconds. The first thing to build was the order book. Give it a buy or sell order, and it should find who trades, update the quantities, and leave any unfilled part waiting at its limit price.</p>
-<h2>Start with three sell orders</h2>
-<p>Ana offers three units at 100. Bruno offers four at 100 a moment later. Carla offers two at 101. Now a buyer asks for five units and is willing to pay up to 100.</p>
-<pre><code class="language-text">Price   Orders, oldest first
-  100   Ana (3) → Bruno (4)
-  101   Carla (2)
-</code></pre>
-<p>The buyer trades three with Ana and two with Bruno, both at 100. Bruno stays at the front with two units left. Carla is still waiting at 101. That’s price-time priority. A buy takes the cheapest sell price first. At the same price, it takes the oldest order first. A sell follows the same rule in the other direction, starting with the highest buy price.</p>
-<p>Try changing the buy to eight units with the same limit. It takes all seven units at 100. The next seller wants 101, so the eighth unit waits as a bid at 100. That gives us the three outcomes the loop needs to handle. Fill an order, move to another seller, or leave the remainder on the book.</p>
-<h2>Give each price its own queue</h2>
-<p>A flat vector is a good first implementation. To find the best eligible seller in an unsorted vector, though, you have to look through the resting orders. A priority heap can get you to the best order without that scan, but then the heap key also has to encode arrival order. I used a tree for prices and a queue per price. A new order at an existing price just joins the back of that queue.</p>
+      <p>Ana offers to sell three units at 100. Bruno offers four at the same price a moment later. Carla offers two at 101. Then a buyer comes in for five units with a limit of 100. Who gets the trade?</p>
+<h2>The rules</h2>
+<p>An order book has two sides. Bids are offers to buy, and asks are offers to sell. In a price-time priority book, price decides which queue goes first, and arrival order decides who goes first within that queue.</p>
+<ol>
+<li>An incoming buy starts at the lowest ask. It can trade at that price if the ask is at or below its limit.</li>
+<li>An incoming sell starts at the highest bid. It can trade at that price if the bid is at or above its limit.</li>
+<li>At a given price, the oldest order trades first. A partially filled order keeps its place. Any unfilled quantity on the incoming order joins the back of its own side’s queue at its limit price.</li>
+</ol>
+<p>So the buyer takes three from Ana and two from Bruno, both at 100. Bruno keeps two units at the front of the queue, and Carla’s order stays at 101.</p>
+<h2>Picking the data structures</h2>
+<p>I used a <code>BTreeMap</code> for the price levels and a <code>VecDeque</code> for the orders at each price. Even if a thousand sellers are waiting at 100, the map has one entry at that price.</p>
 <pre><code class="language-rust"><span class="hljs-keyword">use</span> std::collections::{BTreeMap, VecDeque};
 
 <span class="hljs-keyword">enum</span> <span class="hljs-title class_">Side</span> { Buy, Sell }
@@ -55,7 +55,9 @@
     asks: BTreeMap&lt;<span class="hljs-type">u64</span>, VecDeque&lt;Order&gt;&gt;,
 }
 </code></pre>
-<p><code>BTreeMap</code> keeps the distinct prices in order. If 1,000 sellers all offer at 100, the asks map has one entry for 100. <code>VecDeque</code> lets us append at the back and remove from the front without shifting the orders in between. The matching loop can then fill several orders at one price before it has to look for another price.</p>
+<p><code>BTreeMap</code> keeps prices sorted. Finding, inserting, or removing a price level takes O(log n) in the number of distinct prices. The keys need a total order, expressed by Rust’s <code>Ord</code> trait. I use <code>u64</code> prices so each key is an exact count of ticks, the smallest price increment for the instrument.</p>
+<p>If the tick size is one cent, parse the decimal input <code>1.10</code> as 110 ticks. At the input boundary, reject values that fall between ticks. To display the price, split the stored count into whole dollars and cents with <code>format!(&quot;{}.{:02}&quot;, ticks / 100, ticks % 100)</code>. The book can compare prices directly without floating-point rounding.</p>
+<p>A <code>Vec</code> gives you amortized O(1) appends with <code>push</code>, but removing its first element shifts the rest of the queue. A <code>VecDeque</code> uses a ring buffer. Its <code>pop_front</code> moves the head without shifting the other orders, and <code>push_back</code> is amortized O(1) because the buffer occasionally has to grow.</p>
 <h2>Build the loop</h2>
 <p>Pick a side of the book to trade against. Find its best price and check it against the incoming limit. At that price, take the smaller of the incoming quantity and the quantity at the front of the queue. Remove a maker only when it’s filled, and remove the price only when its queue is empty.</p>
 <pre><code class="language-rust"><span class="hljs-keyword">impl</span> <span class="hljs-title class_">Book</span> {
@@ -106,7 +108,20 @@
     }
 }
 </code></pre>
-<p>The line I like here is <code>opposite.keys().next_back()</code>. The keys iterator can yield from either end of the same tree. A sell can get the highest bid without reversing or collecting the keys, and Rust knows the concrete iterator type at compile time. The iterator abstraction adds no virtual dispatch. The tree still has to find the edge, and <code>get_mut</code> still has to find the queue for that price.</p>
+<p>The price lookup uses the same <code>BTreeMap</code> in both directions. <code>keys().next()</code> takes the lowest ask and <code>keys().next_back()</code> takes the highest bid. The iterator goes straight to the requested end of the tree without collecting or reversing the keys. Rust knows the iterator type at compile time, so the call uses static dispatch. A fresh tree iterator still has to find the edge, and <code>get_mut</code> looks up the selected price’s queue.</p>
+<p>For a smaller example of backward iteration, I compiled both directions of <code>VecDeque::Iter&lt;u64&gt;</code> with Rust 1.92.0 and <code>-O</code>. A deque iterator tracks up to two slices of the ring buffer. Once it finds a non-empty slice, stepping forward or backward changes a boundary pointer by eight bytes. <a href="https://godbolt.org/z/W54G1Pz7s">Godbolt comparison</a></p>
+<pre><code class="language-asm">; next(): return the old front pointer, advance by one u64
+lea  rcx, [rax + 8]
+mov  qword ptr [rdi], rcx
+ret
+
+; next_back(): move the back pointer by one u64, return it
+add  rcx, -8
+mov  rax, rcx
+mov  qword ptr [rdi + 24], rcx
+ret
+</code></pre>
+<p>These are the successful paths after the boundary checks. The deque can switch to its other slice when it hits a boundary, so either step still takes O(1) work without walking the elements. The tree lookup above has its own cost.</p>
 <p>Here’s the five-unit buy from the start. Put this inside <code>main</code> with the types and loop above to run it.</p>
 <pre><code class="language-rust"><span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">book</span> = Book::<span class="hljs-title function_ invoke__">default</span>();
 book.<span class="hljs-title function_ invoke__">place</span>(Side::Sell, <span class="hljs-number">1</span>, <span class="hljs-number">100</span>, <span class="hljs-number">3</span>); <span class="hljs-comment">// Ana</span>
