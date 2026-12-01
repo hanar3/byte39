@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Reproducible measurements of five price-time matching operations in Trading Sim.">
-  <title>Measuring a Rust matching engine, one operation at a time · byte39</title>
+  <title>What does one order cost? · byte39</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/site.css">
@@ -20,19 +20,15 @@
     <article class="mx-auto max-w-[39rem] pt-[clamp(2.4rem,7vw,4rem)] pb-8 [&>*+*]:mt-4 [&>p]:text-[1.0625rem] [&>h2]:mt-7 [&>h2]:text-[1.3rem] [&>h2]:font-bold [&>h2]:tracking-[-.025em] [&_code]:font-mono [&_code]:text-[.9em] [&_p_code]:rounded-sm [&_p_code]:bg-code [&_p_code]:px-1">
       <header class="mb-[1.6rem] border-b border-line pb-6">
         <p class="mb-[.6rem] font-mono text-sm leading-normal text-muted">Benchmark report · Vitor Moreno</p>
-        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Measuring a Rust matching engine, one operation at a time<span class="text-link">.</span></h1>
-        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">How much work does a buy order create when it joins a queue, fills one order, or trades through five prices?</p>
+        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">What does one order cost<span class="text-link">?</span></h1>
+        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">Five benchmarks from Trading Sim, a matching engine I’m building in Rust.</p>
       </header>
 
-      <p>Imagine the cheapest seller is asking 10,001. I put in a buy order at 9,000, so there’s no trade. My order goes to the back of the queue at that price. Now imagine I offer up to 10,005 and ask for 50 units. If sellers have 10 units available at each of the next five prices, that one buy order consumes all five levels.</p>
-      <p>Both orders go through the same function in <a href="https://github.com/hanar3/trading-sim">Trading Sim</a>. I wanted to measure how the time inside that function changes with the work the engine has to do.</p>
+      <p>The same buy order took <strong>50.6 microseconds</strong> in one benchmark and <strong>39.6 nanoseconds</strong> in another. Both started with 2,000 orders already in the book. Both called the same function. In the slower one, Rust also took the book apart before the timer stopped.</p>
 
-      <h2>What the engine does</h2>
-      <p>The engine stores waiting buy and sell orders in an order book. Each price level has a queue. The engine checks the best available price first and gives earlier orders priority within a level. Trading Sim uses a <code>BTreeMap</code> to keep prices ordered, a <code>VecDeque</code> for each queue, and a <code>HashMap</code> to look up orders by ID.</p>
-      <p>A buy that doesn’t match can join an existing queue. A partial fill reduces the quantity of a resting order and leaves it in place. A full fill removes the resting order and, if its queue is now empty, the price level. Walking five levels repeats that work across five queues.</p>
-
-      <h2>Setting the measurement boundary</h2>
-      <p>Each iteration starts with a fresh book containing 1,000 bid levels and 1,000 ask levels, with one order of 10 units at each price. Criterion builds that fixture before starting the timer. The timed operation mutates the book through a mutable reference, leaving the benchmark harness to drop it after timing ends.</p>
+      <h2>What was on the stopwatch?</h2>
+      <p>I picked a buy order that couldn’t trade. It offered 9,000, and the cheapest seller wanted 10,001. All <a href="https://github.com/hanar3/trading-sim">Trading Sim</a> had to do was put the order at the back of the queue at 9,000.</p>
+      <p>Criterion built a fresh book before timing each call. With <code>iter_batched</code>, the closure owned the book, so returning from the closure dropped the price maps, queues, and order storage while the clock was still running. Switching to <code>iter_batched_ref</code> let the harness drop the book after it stopped the clock.</p>
       <pre><code>bencher.iter_batched_ref(
     setup_book,
     |book| {
@@ -41,10 +37,12 @@
     },
     BatchSize::PerIteration,
 );</code></pre>
-      <p>I checked the boundary by running the same no-match insertion two ways in one Criterion run. When the closure owned the book, it dropped all of the book’s allocations before returning, and the estimate was <strong>50.6 µs</strong>. When the closure borrowed the book, the estimate was <strong>39.6 ns</strong>. The engine code and starting fixture were the same. Changing where teardown happened changed what the timer covered. This check used 30 samples per case, with a one-second warmup and a two-second measurement target.</p>
+      <p>The two numbers above came from a single A/B run with both versions. I used 30 samples per case, a one-second warmup, and a two-second measurement target.</p>
 
-      <h2>Results</h2>
-      <p>The table comes from the separate checked-in baseline on an Apple M4 with Rust 1.92.0 and Criterion 0.5.1. It used 100 samples per scenario, a three-second warmup, and a five-second measurement target.</p>
+      <h2>Raise the bid</h2>
+      <p>Every run starts with the same book. There are 1,000 buy prices and 1,000 sell prices, with a single order for 10 units at each. Trading Sim keeps prices sorted in a <code>BTreeMap</code> and orders at each price in a <code>VecDeque</code>. It matches the best price first and takes the oldest order at that price.</p>
+      <p>Raise the bid to 10,001 and ask for five units. The engine updates the seller’s order and leaves five units in the queue. Ask for all ten and that queue empties, so the engine removes the price from the map. Now bid up to 10,005 for 50 units. That one order empties five queues in succession.</p>
+      <p>The table uses a separate baseline with the borrowed-book harness on an Apple M4 with Rust 1.92.0 and Criterion 0.5.1. I collected 100 samples per case with a three-second warmup and a five-second measurement target.</p>
       <div class="overflow-x-auto">
         <table class="w-full border-collapse text-left text-sm">
           <caption class="sr-only">Order-book operation timing estimates in nanoseconds</caption>
@@ -58,11 +56,12 @@
           </tbody>
         </table>
       </div>
-      <p>In this fixture, the five-level walk took about ten times as long as the no-match insertion. The partial fill stayed closer to insertion, while removing a full price level took longer. These scenarios change several things at once, so the numbers describe whole operations. Cancellation also defers queue cleanup, so the last row measures the cancellation call itself.</p>
+      <p>The five-price sweep took about ten times as long as joining the bid queue. The jump from a partial fill to a full fill includes more than removing a map entry. The benchmark times the whole fill, including the changes to the resting order and its queue. Cancel is a good example of why that distinction matters. It uses the order ID lookup and leaves queue cleanup for later, so the 28 ns covers only the work done during the call.</p>
 
-      <h2>Reproducing the baseline</h2>
+      <h2>Run it yourself</h2>
       <pre><code>cargo bench -p engine --bench orderbook_benchmark --locked -- --save-baseline insertion-v1</code></pre>
-      <p>Run this from the Trading Sim checkout. The benchmark exercises the order book in process and starts from a recently constructed, likely cache-hot fixture. The original baseline overlapped some build activity. The intervals describe Criterion’s estimates for this run. Queueing delay, persistence, end-to-end latency, and throughput under bursty traffic are separate measurements.</p>
+      <p>Run this from the Trading Sim checkout. The fixture is freshly built on each iteration and likely cache-hot. Some build activity overlapped the original run. These timings cover calls into the order book itself, before any network, queueing, or persistence costs.</p>
+      <p>One thing I’d like to measure next is a full fill with a second seller waiting at the same price. Would keeping that price in the map bring the cost closer to a partial fill?</p>
       <p><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Benchmark methodology</a> · <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/benchmarks/2026-11-13-insertion-v1.txt">Raw Criterion output</a></p>
     </article>
   </main>
