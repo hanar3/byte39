@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="scroll-pt-4">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,50 +9,50 @@
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/site.css">
 </head>
-<body>
-  <a class="skip" href="#main">Skip to content</a>
-  <header class="site-header wrap">
-    <a class="brand" href="/" aria-label="byte39 home">byte<span>39</span></a>
-    <nav aria-label="Main navigation">
+<body class="bg-paper font-sans leading-[1.65] text-ink">
+  <a class="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:bg-paper focus:p-2" href="#main">Skip to content</a>
+  <header class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] flex flex-wrap items-center gap-x-5 gap-y-3 pt-[1.45rem] pb-4">
+    <a class="font-mono text-[1.1rem] leading-[1.2] font-bold tracking-[-.06em] text-ink no-underline" href="/" aria-label="byte39 home">byte<span class="text-link">39</span></a>
+    <nav aria-label="Main navigation" class="ml-auto flex flex-wrap gap-x-4 gap-y-[.4rem] text-[.9rem] max-[24rem]:order-3 max-[24rem]:ml-0 max-[24rem]:w-full [&_a]:text-muted [&_a]:no-underline [&_a:hover]:text-link [&_a:hover]:underline">
       <a href="#writing">Research</a><a href="#projects">Projects</a><a href="#studio">About</a>
     </nav>
-    <button class="theme" type="button" aria-label="Use dark theme" hidden data-theme-toggle>Dark</button>
+    <button class="cursor-pointer rounded-sm border border-line bg-transparent px-2 py-1 font-mono text-sm leading-none text-muted hover:border-link hover:text-link max-[24rem]:ml-auto" type="button" aria-label="Use dark theme" hidden data-theme-toggle>Dark</button>
   </header>
-  <main id="main" class="wrap">
-    <section class="intro" aria-labelledby="intro-title">
-      <h1 id="intro-title">Independent software engineering &amp; research.</h1>
-      <p>byte39 is a one-person studio working on software for markets, networks, and real-time systems.</p>
+  <main id="main" class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)]">
+    <section class="pt-[clamp(1rem,3vw,1.85rem)] pb-[clamp(1.6rem,4vw,2.35rem)]" aria-labelledby="intro-title">
+      <h1 id="intro-title" class="text-[clamp(1.7rem,4.2vw,2.2rem)] leading-[1.08] font-[660] tracking-[-.045em] text-balance">Independent software engineering &amp; research.</h1>
+      <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">byte39 is a one-person studio working on software for markets, networks, and real-time systems.</p>
     </section>
 
-    <section class="section" id="writing" aria-labelledby="writing-title">
-      <h2 id="writing-title"><span aria-hidden="true">/</span> research</h2>
-      <article class="entry">
-        <p class="meta">Engineering note</p>
-        <h3><a href="/notes/one-click-two-clients.html">One click, two clients</a></h3>
+    <section class="border-t border-line pt-[1.4rem] pb-[1.65rem]" id="writing" aria-labelledby="writing-title">
+      <h2 id="writing-title" class="mb-[.95rem] font-mono text-[.95rem] leading-normal font-semibold text-link"><span aria-hidden="true">/</span> research</h2>
+      <article class="[&+article]:mt-[1.1rem] [&>p:last-child]:text-muted">
+        <p class="font-mono text-sm leading-normal text-muted">Engineering note</p>
+        <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]"><a class="text-ink no-underline hover:text-link hover:underline" href="/notes/one-click-two-clients.html">One click, two clients</a></h3>
         <p>What a Rust game server sends to the player who moves and the player who sees them move.</p>
       </article>
     </section>
 
-    <section class="section" id="projects" aria-labelledby="projects-title">
-      <h2 id="projects-title"><span aria-hidden="true">/</span> projects</h2>
-      <article class="entry">
-        <p class="meta">Financial infrastructure · Rust</p>
-        <h3><a href="https://github.com/hanar3/trading-sim">Trading Sim</a></h3>
+    <section class="border-t border-line pt-[1.4rem] pb-[1.65rem]" id="projects" aria-labelledby="projects-title">
+      <h2 id="projects-title" class="mb-[.95rem] font-mono text-[.95rem] leading-normal font-semibold text-link"><span aria-hidden="true">/</span> projects</h2>
+      <article class="[&+article]:mt-[1.1rem] [&>p:last-child]:text-muted">
+        <p class="font-mono text-sm leading-normal text-muted">Financial infrastructure · Rust</p>
+        <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]"><a class="text-ink no-underline hover:text-link hover:underline" href="https://github.com/hanar3/trading-sim">Trading Sim</a></h3>
         <p>A trading simulator with a price-time priority matching engine and a live view of the order book.</p>
       </article>
-      <article class="entry">
-        <p class="meta">Networking · Rust</p>
-        <h3><a href="https://github.com/hanar3/rust-athena">Rust Athena</a></h3>
+      <article class="[&+article]:mt-[1.1rem] [&>p:last-child]:text-muted">
+        <p class="font-mono text-sm leading-normal text-muted">Networking · Rust</p>
+        <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]"><a class="text-ink no-underline hover:text-link hover:underline" href="https://github.com/hanar3/rust-athena">Rust Athena</a></h3>
         <p>A server that speaks the Ragnarok Online client protocol, from login to movement in Prontera.</p>
       </article>
     </section>
 
-    <section class="section studio" id="studio" aria-labelledby="studio-title">
-      <h2 id="studio-title"><span aria-hidden="true">/</span> about</h2>
+    <section class="border-t border-line pt-[1.4rem] pb-[1.65rem] [&_p]:text-muted [&_p+p]:mt-[.85rem]" id="studio" aria-labelledby="studio-title">
+      <h2 id="studio-title" class="mb-[.95rem] font-mono text-[.95rem] leading-normal font-semibold text-link"><span aria-hidden="true">/</span> about</h2>
       <div>
         <p>I’m Vitor Moreno. I use byte39 to investigate how systems behave, build open-source software, and take on selected engineering and consulting engagements.</p>
         <p>I’m interested in financial infrastructure, distributed systems, real-time computing, networking, and the architecture that ties them together.</p>
-        <p class="contact-links">
+        <p class="[&_span]:mx-[.25em]">
           <a href="https://github.com/hanar3">GitHub</a>
           <span aria-hidden="true">·</span>
           <a href="mailto:vh.morenodasilva@gmail.com">Email</a>
@@ -62,9 +62,9 @@
       </div>
     </section>
   </main>
-  <footer class="site-footer wrap">
+  <footer class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] font-mono text-sm leading-normal text-muted mt-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-t border-line pt-[1.4rem] pb-7">
     <span>© byte39 · São Paulo, Brazil</span>
-    <span class="miku-signature"><span aria-hidden="true">39 / </span><span lang="ja">ミク</span></span>
+    <span class="ml-auto whitespace-nowrap text-link"><span aria-hidden="true">39 / </span><span lang="ja">ミク</span></span>
   </footer>
 </body>
 </html>

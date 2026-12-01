@@ -1,0 +1,55 @@
+@import "tailwindcss" source(none);
+@source "../dist/**/*.html";
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-link: var(--link);
+  --color-code: var(--code);
+}
+
+:root {
+  color-scheme: light;
+  --paper: #f8faf9;
+  --ink: #182323;
+  --muted: #49605e;
+  --line: #d4e0dd;
+  --accent: #39c5bb;
+  --link: #08746d;
+  --code: #eaf2ef;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #111615;
+  --ink: #e6efed;
+  --muted: #a3b8b5;
+  --line: #2e3a39;
+  --link: #39c5bb;
+  --code: #1a2729;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #111615;
+    --ink: #e6efed;
+    --muted: #a3b8b5;
+    --line: #2e3a39;
+    --link: #39c5bb;
+    --code: #1a2729;
+  }
+}
+
+@layer base {
+  a {
+    @apply text-link underline underline-offset-[.22em] hover:decoration-2;
+  }
+  :is(a, button):focus-visible {
+    @apply outline-2 outline-offset-4 outline-link;
+  }
+  ::selection {
+    @apply bg-accent text-[#101719];
+  }
+}
