@@ -62,3 +62,11 @@ The homepage lives in `src/pages/index.astro`, the shared site layout in
 `src/layouts/Site.astro`, and the article template in
 `src/pages/research/[slug].astro`. Tailwind styles live in `src/site.css`, and
 images and other static files go in `public/`.
+
+## Deploy to Netlify
+
+GitHub Actions builds pull requests and deploys pushes to `main` when the
+repository has a `NETLIFY_SITE_ID` Actions variable and a `NETLIFY_AUTH_TOKEN`
+Actions secret. Use a Netlify project with manual deployment so GitHub Actions
+is the only production deploy trigger. Run the workflow manually for the first
+deploy after configuring the variable and secret.

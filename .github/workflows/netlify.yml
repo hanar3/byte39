@@ -1,0 +1,67 @@
+name: Deploy to Netlify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netlify-site
+          path: dist/
+          if-no-files-found: error
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.NETLIFY_SITE_ID != ''
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: netlify-production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: netlify-site
+          path: dist
+      - name: Deploy and wait for Netlify
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ vars.NETLIFY_SITE_ID }}
+        run: |
+          set -euo pipefail
+          : "${NETLIFY_AUTH_TOKEN:?Add the NETLIFY_AUTH_TOKEN Actions secret}"
+          (cd dist && zip -qr "$RUNNER_TEMP/byte39.zip" .)
+          api=https://api.netlify.com/api/v1
+          auth="Authorization: Bearer $NETLIFY_AUTH_TOKEN"
+          deploy_id=$(curl --fail-with-body --silent --show-error --max-time 90 \
+            --header "$auth" --header 'Content-Type: application/zip' \
+            --data-binary "@$RUNNER_TEMP/byte39.zip" \
+            "$api/sites/$NETLIFY_SITE_ID/deploys" | jq -er .id)
+          for attempt in {1..30}; do
+            result=$(curl --fail-with-body --silent --show-error --max-time 15 \
+              --header "$auth" "$api/deploys/$deploy_id")
+            state=$(jq -er .state <<< "$result")
+            case "$state" in
+              ready) jq -r '"Published " + .ssl_url' <<< "$result"; exit 0 ;;
+              error|failed|canceled|rejected) echo "Netlify deploy $deploy_id ended in $state"; exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo "Timed out waiting for Netlify deploy $deploy_id"
+          exit 1
