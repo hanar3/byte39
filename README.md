@@ -32,11 +32,14 @@ Fenced code blocks, tables, and lists use the shared article styles.
 
 ```sh
 npm ci
-npm run build
-python3 -m http.server 4320 --directory dist
+npm run dev
 ```
 
-The build generates the article pages and homepage listing, then compiles
-Tailwind. Rebuild after editing an article. Deploy the generated `dist` directory
-through the existing Sites workflow. Edit `src/index.html` for homepage layout,
-`src/article.html` for the shared article layout, and `src/site.css` for styles.
+Astro reloads the site as you edit. Run `npm run build` to generate the static
+site in `dist/`, and `npm run preview` to serve that build locally. The existing
+Sites deployment uses the generated build.
+
+The homepage lives in `src/pages/index.astro`, the shared site layout in
+`src/layouts/Site.astro`, and the article template in
+`src/pages/research/[slug].astro`. Tailwind styles live in `src/site.css`, and
+images and other static files go in `public/`.

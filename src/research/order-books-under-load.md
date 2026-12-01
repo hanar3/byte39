@@ -1,6 +1,6 @@
 ---
 title: Building a fast order book in Rust
-description: Build a price-time matching loop from a small example, then benchmark the work it does.
+description: Build a price-time matching loop, with benchmarks!
 category: Engineering notes
 author: Vitor Moreno
 ---

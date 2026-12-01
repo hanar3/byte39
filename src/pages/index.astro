@@ -1,24 +1,13 @@
-<!doctype html>
-<html lang="en" class="scroll-pt-4">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="byte39 is Vitor Moreno’s independent software engineering and applied research studio in São Paulo, Brazil.">
-  <title>byte39 · Independent Engineering Studio</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <script src="/theme.js"></script>
-  <link rel="stylesheet" href="/site.css">
-</head>
-<body class="bg-paper font-sans leading-[1.65] text-ink">
-  <a class="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:bg-paper focus:p-2" href="#main">Skip to content</a>
-  <header class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] flex flex-wrap items-center gap-x-5 gap-y-3 pt-[1.45rem] pb-4">
-    <a class="font-mono text-[1.1rem] leading-[1.2] font-bold tracking-[-.06em] text-ink no-underline" href="/" aria-label="byte39 home">byte<span class="text-link">39</span></a>
-    <nav aria-label="Main navigation" class="ml-auto flex flex-wrap gap-x-4 gap-y-[.4rem] text-[.9rem] max-[24rem]:order-3 max-[24rem]:ml-0 max-[24rem]:w-full [&_a]:text-muted [&_a]:no-underline [&_a:hover]:text-link [&_a:hover]:underline">
-      <a href="#writing">Research</a><a href="#projects">Projects</a><a href="#studio">About</a>
-    </nav>
-    <button class="cursor-pointer rounded-sm border border-line bg-transparent px-2 py-1 font-mono text-sm leading-none text-muted hover:border-link hover:text-link max-[24rem]:ml-auto" type="button" aria-label="Use dark theme" hidden data-theme-toggle>Dark</button>
-  </header>
-  <main id="main" class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)]">
+---
+import { getCollection } from 'astro:content';
+import Site from '../layouts/Site.astro';
+
+const articles = await getCollection('research');
+articles.sort((a, b) =>
+  (b.data.date ?? '').localeCompare(a.data.date ?? '') || b.id.localeCompare(a.id)
+);
+---
+<Site>
     <section class="pt-[clamp(1rem,3vw,1.85rem)] pb-[clamp(1.6rem,4vw,2.35rem)]" aria-labelledby="intro-title">
       <h1 id="intro-title" class="text-[clamp(1.7rem,4.2vw,2.2rem)] leading-[1.08] font-[660] tracking-[-.045em] text-balance">Independent software engineering &amp; research.</h1>
       <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">byte39 is a one-person studio working on software for markets, networks, and real-time systems.</p>
@@ -26,7 +15,15 @@
 
     <section class="border-t border-line pt-[1.4rem] pb-[1.65rem]" id="writing" aria-labelledby="writing-title">
       <h2 id="writing-title" class="mb-[.95rem] font-mono text-[.95rem] leading-normal font-semibold text-link"><span aria-hidden="true">/</span> research</h2>
-      {{articles}}
+      {articles.map(({ id, data }) => (
+        <article class="[&+article]:mt-[1.1rem] [&>p:last-child]:text-muted">
+          <p class="font-mono text-sm leading-normal text-muted">{data.category}</p>
+          <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]">
+            <a class="text-ink no-underline hover:text-link hover:underline" href={`/research/${id}.html`}>{data.title}</a>
+          </h3>
+          <p>{data.description}</p>
+        </article>
+      ))}
     </section>
 
     <section class="border-t border-line pt-[1.4rem] pb-[1.65rem]" id="projects" aria-labelledby="projects-title">
@@ -57,10 +54,4 @@
         </p>
       </div>
     </section>
-  </main>
-  <footer class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] font-mono text-sm leading-normal text-muted mt-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-t border-line pt-[1.4rem] pb-7">
-    <span>© byte39 · São Paulo, Brazil</span>
-    <span class="ml-auto whitespace-nowrap text-link"><span aria-hidden="true">39 / </span><span lang="ja">ミク</span></span>
-  </footer>
-</body>
-</html>
+</Site>

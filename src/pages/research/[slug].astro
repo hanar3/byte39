@@ -1,0 +1,26 @@
+---
+import { getCollection, render, type CollectionEntry } from 'astro:content';
+import Site from '../../layouts/Site.astro';
+
+export async function getStaticPaths() {
+  const articles = await getCollection('research');
+  return articles.map((article) => ({
+    params: { slug: article.id },
+    props: { article },
+  }));
+}
+
+const { article } = Astro.props as { article: CollectionEntry<'research'> };
+const { Content } = await render(article);
+const { title, description, category, author } = article.data;
+---
+<Site title={`${title} · byte39`} description={description}>
+    <article class="research-article mx-auto max-w-[39rem] pt-[clamp(2.4rem,7vw,4rem)] pb-8">
+      <header class="mb-[1.6rem] border-b border-line pb-6">
+        <p class="mb-[.6rem] font-mono text-sm leading-normal text-muted">{category} · {author}</p>
+        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">{title}</h1>
+        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">{description}</p>
+      </header>
+      <Content />
+    </article>
+</Site>

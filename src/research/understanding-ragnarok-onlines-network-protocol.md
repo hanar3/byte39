@@ -1,6 +1,6 @@
 ---
 title: "Understanding Ragnarok Online’s network protocol"
-description: "I came back to the game that got me into programming and followed one click from the client to my Rust server."
+description: "I came back to the game that got me into programming to learn how the client-server communication works"
 category: Draft
 author: Vitor Moreno
 ---
