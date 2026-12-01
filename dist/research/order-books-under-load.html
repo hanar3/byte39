@@ -29,25 +29,25 @@
 
       <h2>One writer, many connections</h2>
       <p>The HTTP gateway forwards length-prefixed Protobuf commands over TCP. A Tokio task reads each connection and sends commands into a bounded channel. The matching thread owns the other end and creates the book inside the thread.</p>
-      <pre><code>// The TCP handler, inside an async task
-if command_tx.send(payload).await.is_err() {
-    break;
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-muted">// The TCP handler, inside an async task</span>
+<span class="text-code-keyword">if</span> command_tx.<span class="text-link">send</span>(payload).<span class="text-code-keyword">await</span>.<span class="text-link">is_err</span>() {
+    <span class="text-code-keyword">break</span>;
 }
 
-// The matching thread
-let mut book = OrderBook::new();
-while let Some(command) = command_rx.blocking_recv() {
-    // Match or cancel against this thread’s book.
+<span class="text-muted">// The matching thread</span>
+<span class="text-code-keyword">let</span> <span class="text-code-keyword">mut</span> book = <span class="text-code-keyword">OrderBook</span>::<span class="text-link">new</span>();
+<span class="text-code-keyword">while</span> <span class="text-code-keyword">let</span> <span class="text-code-keyword">Some</span>(command) = command_rx.<span class="text-link">blocking_recv</span>() {
+    <span class="text-muted">// Match or cancel against this thread’s book.</span>
 }</code></pre>
       <p>Priority across connections follows the order the engine reads from that channel. The thread can check a price, change a maker’s quantity, and remove an empty level without holding a lock across those steps. There’s a ceiling to this design. One busy market still has one matching thread. Independent markets are the natural place to try adding writers, with each pair routed to its own book. Trading Sim currently runs one configured pair.</p>
 
       <h2>Two ends of the same tree</h2>
       <p>A limit buy says how much I’m willing to pay. The engine starts with the cheapest seller and works up until the buy is filled or the next price is too high. A limit sell works the other way and starts with the highest bidder. Both sides use a <code>BTreeMap</code> from price to <code>VecDeque</code>. The tree answers which price goes first. The queue answers who goes first at that price.</p>
       <p>Here’s the price selection from the matching loop.</p>
-      <pre><code>let best_price = match taker_order.side {
-    Side::Unspecified =&gt; panic!("no side unspecied allowed"),
-    Side::Buy =&gt; book_to_match.keys().next().cloned(),
-    Side::Sell =&gt; book_to_match.keys().next_back().cloned(),
+      <pre class="overflow-x-auto rounded-md border border-line bg-code p-4 text-sm leading-relaxed"><code class="language-rust"><span class="text-code-keyword">let</span> best_price = <span class="text-code-keyword">match</span> taker_order.side {
+    <span class="text-code-keyword">Side</span>::Unspecified =&gt; <span class="text-link">panic</span>!(<span class="text-code-literal">"no side unspecied allowed"</span>),
+    <span class="text-code-keyword">Side</span>::Buy =&gt; book_to_match.<span class="text-link">keys</span>().<span class="text-link">next</span>().<span class="text-link">cloned</span>(),
+    <span class="text-code-keyword">Side</span>::Sell =&gt; book_to_match.<span class="text-link">keys</span>().<span class="text-link">next_back</span>().<span class="text-link">cloned</span>(),
 };</code></pre>
       <p><code>keys()</code> gives me a concrete double-ended iterator over the tree. <code>next_back()</code> takes a key from the high end directly. It doesn’t allocate a reversed list or walk forward through every bid. Rust knows the iterator type at compile time, so the trait call needs no virtual dispatch. That’s the zero-cost part of the abstraction here. The tree still has to find the edge, and the matching loop still looks up the selected price to mutate its queue.</p>
       <p>Back at price 100, a partial fill leaves Ana at the head of the queue with her remaining quantity. A full fill removes her. If Bruno is still waiting at 100, he’s next. Only when the queue runs out does matching move on to another price. The trade records the resting order’s price, even if the incoming buyer was willing to pay more.</p>

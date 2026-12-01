@@ -9,6 +9,8 @@
   --color-accent: var(--accent);
   --color-link: var(--link);
   --color-code: var(--code);
+  --color-code-keyword: var(--code-keyword);
+  --color-code-literal: var(--code-literal);
 }
 
 :root {
@@ -20,6 +22,8 @@
   --accent: #39c5bb;
   --link: #08746d;
   --code: #eaf2ef;
+  --code-keyword: #88346a;
+  --code-literal: #785114;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -29,6 +33,8 @@
   --line: #2e3a39;
   --link: #39c5bb;
   --code: #1a2729;
+  --code-keyword: #f1a9d3;
+  --code-literal: #edcd8c;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -39,6 +45,8 @@
     --line: #2e3a39;
     --link: #39c5bb;
     --code: #1a2729;
+    --code-keyword: #f1a9d3;
+    --code-literal: #edcd8c;
   }
 }
 
