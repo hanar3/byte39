@@ -1,7 +1,7 @@
 ---
 title: "Understanding Ragnarok Online’s network protocol"
-description: "I came back to the game that got me into programming to learn how the client-server communication works"
-category: Draft
+description: "I came back to the game that got me into programming to reverse engineer it"
+category: Engineering notes
 author: Vitor Moreno
 ---
 
@@ -180,4 +180,3 @@ Rodecomp made it much easier to see what the client sends and what it does with 
 
 The tedious bit was going back and forth between Wireshark and rAthena to work out every field. With Codex I could hand it one packet to research, have it implement what it found in a PR, and review the evidence and the code one step at a time. I still got to make sense of why the client behaved the way it did. That was the part I wanted more of.
 
-At 14, I was happy I’d got a Ragnarok server running on Windows. At 27, I’m happy I can follow one click from the bytes my client sends to the character walking across Prontera.

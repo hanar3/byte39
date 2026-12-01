@@ -1,6 +1,6 @@
 ---
 title: Rust Athena
-category: Networking · Rust
+category: Networking, Reverse Engineering · Rust
 url: https://github.com/hanar3/rust-athena
 order: 20
 ---
