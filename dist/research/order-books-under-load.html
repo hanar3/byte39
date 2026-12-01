@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Reproducible measurements of five price-time matching operations in Trading Sim.">
-  <title>What does one order cost? · byte39</title>
+  <meta name="description" content="One writer for the order book, async I/O around it, and what happens when the rest of the system falls behind.">
+  <title>Building a robust, scalable trading engine in Rust · byte39</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/site.css">
@@ -19,50 +19,52 @@
   <main id="main" class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)]">
     <article class="mx-auto max-w-[39rem] pt-[clamp(2.4rem,7vw,4rem)] pb-8 [&>*+*]:mt-4 [&>p]:text-[1.0625rem] [&>h2]:mt-7 [&>h2]:text-[1.3rem] [&>h2]:font-bold [&>h2]:tracking-[-.025em] [&_code]:font-mono [&_code]:text-[.9em] [&_p_code]:rounded-sm [&_p_code]:bg-code [&_p_code]:px-1">
       <header class="mb-[1.6rem] border-b border-line pb-6">
-        <p class="mb-[.6rem] font-mono text-sm leading-normal text-muted">Benchmark report · Vitor Moreno</p>
-        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">What does one order cost<span class="text-link">?</span></h1>
-        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">Five benchmarks from Trading Sim, a matching engine I’m building in Rust.</p>
+        <p class="mb-[.6rem] font-mono text-sm leading-normal text-muted">Engineering notes · Vitor Moreno</p>
+        <h1 class="text-[clamp(2.2rem,6vw,3.5rem)] leading-[1.08] font-[660] tracking-[-.06em] text-balance">Building a robust, scalable trading engine in Rust</h1>
+        <p class="mt-[1.05rem] max-w-[33rem] text-lg text-muted">One writer for the order book, async I/O around it, and what happens when the rest of the system falls behind.</p>
       </header>
 
-      <p>The same buy order took <strong>50.6 microseconds</strong> in one benchmark and <strong>39.6 nanoseconds</strong> in another. Both started with 2,000 orders already in the book. Both called the same function. In the slower one, Rust also took the book apart before the timer stopped.</p>
+      <p>Say two people are selling at 100. Ana got there first. Bruno is behind her. A buy order arrives for more than Ana is selling, just as she sends a cancellation. If the buy gets to the engine first, Ana trades and Bruno gets whatever is left. If the cancellation gets there first, the buy starts with Bruno. Somewhere in the system, somebody has to decide which command came first.</p>
+      <p>In Trading Sim, that somebody is a single thread. I can have several connections sending orders at once, but they all hand their commands to the same writer. Once a command is dequeued, it gets to change the book before the next one can touch it. That lets me write the matching rules in ordinary Rust and spend the concurrency budget on the work around them.</p>
 
-      <h2>What was on the stopwatch?</h2>
-      <p>I picked a buy order that couldn’t trade. It offered 9,000, and the cheapest seller wanted 10,001. All <a href="https://github.com/hanar3/trading-sim">Trading Sim</a> had to do was put the order at the back of the queue at 9,000.</p>
-      <p>Criterion built a fresh book before timing each call. With <code>iter_batched</code>, the closure owned the book, so returning from the closure dropped the price maps, queues, and order storage while the clock was still running. Switching to <code>iter_batched_ref</code> let the harness drop the book after it stopped the clock.</p>
-      <pre><code>bencher.iter_batched_ref(
-    setup_book,
-    |book| {
-        book.add_limit_order(Side::Buy, black_box(9000), black_box(10))
-            .unwrap();
-    },
-    BatchSize::PerIteration,
-);</code></pre>
-      <p>The two numbers above came from a single A/B run with both versions. I used 30 samples per case, a one-second warmup, and a two-second measurement target.</p>
+      <h2>One writer, many connections</h2>
+      <p>The HTTP gateway forwards length-prefixed Protobuf commands over TCP. A Tokio task reads each connection and sends commands into a bounded channel. The matching thread owns the other end and creates the book inside the thread.</p>
+      <pre><code>// The TCP handler, inside an async task
+if command_tx.send(payload).await.is_err() {
+    break;
+}
 
-      <h2>Raise the bid</h2>
-      <p>Every run starts with the same book. There are 1,000 buy prices and 1,000 sell prices, with a single order for 10 units at each. Trading Sim keeps prices sorted in a <code>BTreeMap</code> and orders at each price in a <code>VecDeque</code>. It matches the best price first and takes the oldest order at that price.</p>
-      <p>Raise the bid to 10,001 and ask for five units. The engine updates the seller’s order and leaves five units in the queue. Ask for all ten and that queue empties, so the engine removes the price from the map. Now bid up to 10,005 for 50 units. That one order empties five queues in succession.</p>
-      <p>The table uses a separate baseline with the borrowed-book harness on an Apple M4 with Rust 1.92.0 and Criterion 0.5.1. I collected 100 samples per case with a three-second warmup and a five-second measurement target.</p>
-      <div class="overflow-x-auto">
-        <table class="w-full border-collapse text-left text-sm">
-          <caption class="sr-only">Order-book operation timing estimates in nanoseconds</caption>
-          <thead><tr class="border-b border-line"><th scope="col" class="py-2 pr-4">Operation</th><th scope="col" class="py-2 pr-4 whitespace-nowrap">Estimate</th><th scope="col" class="py-2 whitespace-nowrap">95% interval</th></tr></thead>
-          <tbody class="[&_tr]:border-b [&_tr]:border-line [&_td]:py-2 [&_td]:pr-4 [&_td:not(:first-child)]:whitespace-nowrap">
-            <tr><td>Join an existing bid queue</td><td>41.4 ns</td><td>41.2–41.7 ns</td></tr>
-            <tr><td>Partially fill one resting order</td><td>52.3 ns</td><td>51.0–54.1 ns</td></tr>
-            <tr><td>Fully fill one order and remove its level</td><td>133.6 ns</td><td>130.9–136.5 ns</td></tr>
-            <tr><td>Consume five ask levels</td><td>417.7 ns</td><td>410.0–428.7 ns</td></tr>
-            <tr><td>Cancel one resting order</td><td>28.0 ns</td><td>27.3–28.9 ns</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>The five-price sweep took about ten times as long as joining the bid queue. The jump from a partial fill to a full fill includes more than removing a map entry. The benchmark times the whole fill, including the changes to the resting order and its queue. Cancel is a good example of why that distinction matters. It uses the order ID lookup and leaves queue cleanup for later, so the 28 ns covers only the work done during the call.</p>
+// The matching thread
+let mut book = OrderBook::new();
+while let Some(command) = command_rx.blocking_recv() {
+    // Match or cancel against this thread’s book.
+}</code></pre>
+      <p>Priority across connections follows the order the engine reads from that channel. The thread can check a price, change a maker’s quantity, and remove an empty level without holding a lock across those steps. There’s a ceiling to this design. One busy market still has one matching thread. Independent markets are the natural place to try adding writers, with each pair routed to its own book. Trading Sim currently runs one configured pair.</p>
 
-      <h2>Run it yourself</h2>
-      <pre><code>cargo bench -p engine --bench orderbook_benchmark --locked -- --save-baseline insertion-v1</code></pre>
-      <p>Run this from the Trading Sim checkout. The fixture is freshly built on each iteration and likely cache-hot. Some build activity overlapped the original run. These timings cover calls into the order book itself, before any network, queueing, or persistence costs.</p>
-      <p>One thing I’d like to measure next is a full fill with a second seller waiting at the same price. Would keeping that price in the map bring the cost closer to a partial fill?</p>
-      <p><a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Benchmark methodology</a> · <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/benchmarks/2026-11-13-insertion-v1.txt">Raw Criterion output</a></p>
+      <h2>Two ends of the same tree</h2>
+      <p>A limit buy says how much I’m willing to pay. The engine starts with the cheapest seller and works up until the buy is filled or the next price is too high. A limit sell works the other way and starts with the highest bidder. Both sides use a <code>BTreeMap</code> from price to <code>VecDeque</code>. The tree answers which price goes first. The queue answers who goes first at that price.</p>
+      <p>Here’s the price selection from the matching loop.</p>
+      <pre><code>let best_price = match taker_order.side {
+    Side::Unspecified =&gt; panic!("no side unspecied allowed"),
+    Side::Buy =&gt; book_to_match.keys().next().cloned(),
+    Side::Sell =&gt; book_to_match.keys().next_back().cloned(),
+};</code></pre>
+      <p><code>keys()</code> gives me a concrete double-ended iterator over the tree. <code>next_back()</code> takes a key from the high end directly. It doesn’t allocate a reversed list or walk forward through every bid. Rust knows the iterator type at compile time, so the trait call needs no virtual dispatch. That’s the zero-cost part of the abstraction here. The tree still has to find the edge, and the matching loop still looks up the selected price to mutate its queue.</p>
+      <p>Back at price 100, a partial fill leaves Ana at the head of the queue with her remaining quantity. A full fill removes her. If Bruno is still waiting at 100, he’s next. Only when the queue runs out does matching move on to another price. The trade records the resting order’s price, even if the incoming buyer was willing to pay more.</p>
+
+      <h2>Make cancellation cheap now, clean up later</h2>
+      <p>A cancellation comes with an order ID, so searching the ordered price levels would start with the wrong key. A separate <code>HashMap</code> points to the same order as its price queue through an <code>Rc&lt;RefCell&lt;Order&gt;&gt;</code>. The cancel path looks up that handle, marks the order cancelled, and removes its ID from the index. Matching discards the cancelled entry when it reaches the head.</p>
+      <p>That keeps cancellation from having to scan a long queue. It also means cancelled orders can occupy memory until matching reaches them, and the next buyer can pay for several cancellations in one go. Single ownership makes <code>Rc</code> usable here without atomic reference counts, but there are still allocations and runtime borrow checks. Those are costs I’d want to measure before replacing the handles with an arena or making queue removal more elaborate.</p>
+
+      <h2>What happens when storage falls behind?</h2>
+      <p>The matching thread emits acceptance, trade, and cancellation events. An async publisher sends them to RabbitMQ and waits for confirmation. A separate consumer commits an event receipt and its corresponding update together in SQLite. If that consumer sees the same event ID and bytes again, it can skip applying the update twice. The browser reads a projection of those persisted events through the gateway, so opening another dashboard doesn’t add work to the book itself.</p>
+      <p>The event channel holds 1,024 messages. If RabbitMQ stops confirming fast enough and that channel fills, the matching thread blocks on its next send. Its command queue can fill in turn, putting pressure back on the TCP readers. The gateway has its own bounded queue and returns HTTP 503 when it’s full. A 202 from the gateway means it queued the command locally. Order acceptance is a separate event from the matcher.</p>
+      <p>There’s a gap between changing the in-memory book and publishing the events. A crash in that gap can lose an update, and the engine can’t reconstruct its book after restart today. Deduplicating events in SQLite helps with consumer redelivery. Making the matcher recoverable would take a durable sequence of commands or state transitions and a way to rebuild from it.</p>
+
+      <h2>How I check the matching rules</h2>
+      <p>The engine tests exercise FIFO, maker-price execution, partial fills, cancellations, and quantity conservation. There’s also a deterministic 4,000-command workload checked against a separate vector-based book. The vector version can afford to do straightforward searches. Its job is to give the tree-and-queue version something simple to disagree with when I change the implementation.</p>
+      <p>The next scaling question I’d put to this design is what a burst does to queue wait and end-to-end latency when broker confirmations slow down. That’s a different experiment from timing how long it takes the tree to match an order, and it would show where the single writer actually starts waiting.</p>
+      <p><a href="https://github.com/hanar3/trading-sim/tree/1c4ced3276e5d5348901b182fb55db5fdb62f9f6">Trading Sim source</a> · <a href="https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md">Order-book benchmarks</a> · <a href="https://doc.rust-lang.org/std/iter/trait.DoubleEndedIterator.html">Rust’s double-ended iterator</a></p>
     </article>
   </main>
   <footer class="mx-auto w-[calc(100%-3rem)] max-w-[48rem] max-[36rem]:w-[calc(100%-2rem)] font-mono text-sm leading-normal text-muted mt-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-t border-line pt-[1.4rem] pb-7">
