@@ -84,7 +84,9 @@ For example, if that tile is open, the route contains one step, `[(157, 191)]`. 
 
 Now imagine the tile contains a wall. We could send the exact same five bytes and the decoder would still get `(157, 191)`. This time `terrain.route` returns `None` and the `?` exits before we schedule a step or send the walk confirmation. There’s also an early return if I’ve already got steps in my queue. Clicking twice while a walk is in progress won’t replace it in this version. [Route checks and walk scheduling](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L379-L410)
 
-> **Screenshot placeholder** · My character in Prontera, one tile before the walk, with the mouse cursor over the adjacent tile I’m about to click.
+![Ragnarok Online character standing on a cobblestone street in Prontera, with the cursor over a green tile marker just below the character.](/images/prontera-walk-target.png)
+
+*That green outline under the cursor is the tile I’m about to click.*
 
 When the server accepts the walk, here’s what goes back to my client. These are the bytes from the same protocol test as the five-byte request.
 

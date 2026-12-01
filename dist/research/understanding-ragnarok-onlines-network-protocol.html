@@ -95,9 +95,8 @@ opcode  destination
 </code></pre>
 <p>For example, if that tile is open, the route contains one step, <code>[(157, 191)]</code>. The map loop adds it to my player’s queue with an arrival time 150 milliseconds from now. It can tell my client to draw the walk right away and update the server-side tile when the step is due.</p>
 <p>Now imagine the tile contains a wall. We could send the exact same five bytes and the decoder would still get <code>(157, 191)</code>. This time <code>terrain.route</code> returns <code>None</code> and the <code>?</code> exits before we schedule a step or send the walk confirmation. There’s also an early return if I’ve already got steps in my queue. Clicking twice while a walk is in progress won’t replace it in this version. <a href="https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/map_sessions.rs#L379-L410">Route checks and walk scheduling</a></p>
-<blockquote>
-<p><strong>Screenshot placeholder</strong> · My character in Prontera, one tile before the walk, with the mouse cursor over the adjacent tile I’m about to click.</p>
-</blockquote>
+<p><img src="/images/prontera-walk-target.png" alt="Ragnarok Online character standing on a cobblestone street in Prontera, with the cursor over a green tile marker just below the character."></p>
+<p><em>That green outline under the cursor is the tile I’m about to click.</em></p>
 <p>When the server accepts the walk, here’s what goes back to my client. These are the bytes from the same protocol test as the five-byte request.</p>
 <pre><code class="language-text">87 00 | 78 56 34 12 | 27 0b f2 74 bf 88
 opcode  start tick    packed route
