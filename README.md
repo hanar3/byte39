@@ -1,6 +1,6 @@
 # byte39
 
-Static website for Vitor Moreno’s independent engineering and applied research studio.
+Vitor Moreno’s personal website, built with Astro.
 
 ## Add an article
 
