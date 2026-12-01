@@ -68,7 +68,7 @@ h1 span { color: var(--link); }
 .entry h3 a:hover { color: var(--link); text-decoration: underline; }
 .entry > p:last-child, .studio p { color: var(--muted); }
 .studio p + p { margin-top: .85rem; }
-.contact-links { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; list-style: none; margin: .85rem 0 0; padding: 0; }
+.contact-links span { margin-inline: .25em; }
 .site-footer { justify-content: space-between; margin-top: .75rem; padding-block: 1.4rem 1.75rem; border-top: 1px solid var(--line); }
 .miku-signature { color: var(--link); white-space: nowrap; margin-inline-start: auto; }
 .note { max-width: 39rem; margin-inline: auto; padding-block: clamp(2.4rem, 7vw, 4rem) 2rem; }
