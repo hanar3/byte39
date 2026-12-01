@@ -67,7 +67,7 @@ struct MapPosition {
 
 One thing I wanted to keep clear in the Rust code was where a packet ends. TCP gives us a stream. The client can send five bytes for a walk and follow them immediately with another request. A read can return part of the walk or bytes from both requests. Our decoder reads the opcode, then uses `read_exact` to take just the three bytes that belong to this body. Deku, the library that turns the packed bytes into a struct, reads from that little buffer. For example, one test feeds the reader `c0 01 | c9 08 | 5f 03 27 4b f0` as one stream. The first two packets ask about playtime and the cash-shop catalog. Each consumes just its two opcode bytes, so the next read still starts at `5f 03` and produces `Move(157, 191)`. [Packet framing and map request decoder](https://github.com/hanar3/rust-athena/blob/970d79056fbf27e6d7301008b5f3669af43d9163/core/src/protocol/v20260219.rs)
 
-## What the server sends back
+## …and the server reply is only 12 bytes
 
 We’ve read `5f 03 27 4b f0` and got a `Move(157, 191)`. The connection handler hands those coordinates to the map loop. I’m still at `(156, 191)` as far as the server is concerned. Before it can tell my client to start walking, it has to check whether I can get to that next tile.
 
