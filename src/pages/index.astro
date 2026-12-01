@@ -1,11 +1,20 @@
 ---
-import { getCollection } from 'astro:content';
+import { getCollection, render } from 'astro:content';
 import Site from '../layouts/Site.astro';
 
 const articles = await getCollection('research');
 articles.sort((a, b) =>
   (b.data.date ?? '').localeCompare(a.data.date ?? '') || b.id.localeCompare(a.id)
 );
+
+const projects = await getCollection('projects');
+projects.sort((a, b) =>
+  (a.data.order ?? Infinity) - (b.data.order ?? Infinity) || a.id.localeCompare(b.id)
+);
+const projectCards = await Promise.all(projects.map(async (project) => ({
+  ...project.data,
+  Content: (await render(project)).Content,
+})));
 ---
 <Site>
     <section class="pt-[clamp(1rem,3vw,1.85rem)] pb-[clamp(1.6rem,4vw,2.35rem)]" aria-labelledby="intro-title">
@@ -28,16 +37,15 @@ articles.sort((a, b) =>
 
     <section class="border-t border-line pt-[1.4rem] pb-[1.65rem]" id="projects" aria-labelledby="projects-title">
       <h2 id="projects-title" class="mb-[.95rem] font-mono text-[.95rem] leading-normal font-semibold text-link"><span aria-hidden="true">/</span> projects</h2>
-      <article class="[&+article]:mt-[1.1rem] [&>p:last-child]:text-muted">
-        <p class="font-mono text-sm leading-normal text-muted">Financial infrastructure · Rust</p>
-        <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]"><a class="text-ink no-underline hover:text-link hover:underline" href="https://github.com/hanar3/trading-sim">Trading Sim</a></h3>
-        <p>A trading simulator with a price-time priority matching engine and a live view of the order book.</p>
-      </article>
-      <article class="[&+article]:mt-[1.1rem] [&>p:last-child]:text-muted">
-        <p class="font-mono text-sm leading-normal text-muted">Networking · Rust</p>
-        <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]"><a class="text-ink no-underline hover:text-link hover:underline" href="https://github.com/hanar3/rust-athena">Rust Athena</a></h3>
-        <p>A server that speaks the Ragnarok Online client protocol, from login to movement in Prontera.</p>
-      </article>
+      {projectCards.map(({ title, category, url, Content }) => (
+        <article class="[&+article]:mt-[1.1rem]">
+          <p class="font-mono text-sm leading-normal text-muted">{category}</p>
+          <h3 class="my-[.2rem] text-xl leading-[1.35] font-bold tracking-[-.025em]">
+            <a class="text-ink no-underline hover:text-link hover:underline" href={url}>{title}</a>
+          </h3>
+          <div class="space-y-2 text-muted"><Content /></div>
+        </article>
+      ))}
     </section>
 
     <section class="border-t border-line pt-[1.4rem] pb-[1.65rem] [&_p]:text-muted [&_p+p]:mt-[.85rem]" id="studio" aria-labelledby="studio-title">

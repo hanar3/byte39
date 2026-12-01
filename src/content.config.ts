@@ -13,4 +13,14 @@ const research = defineCollection({
   }),
 });
 
-export const collections = { research };
+const projects = defineCollection({
+  loader: glob({ pattern: '*.md', base: './src/projects' }),
+  schema: z.object({
+    title: z.string().trim().min(1),
+    category: z.string().trim().min(1),
+    url: z.url({ protocol: /^https?$/ }),
+    order: z.int().optional(),
+  }),
+});
+
+export const collections = { research, projects };

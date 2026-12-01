@@ -28,6 +28,25 @@ first, or leave it out to list the post after dated entries. Optional
 `category` and `author` fields default to Engineering notes and Vitor Moreno.
 Fenced code blocks, tables, and lists use the shared article styles.
 
+## Add a project
+
+Create a Markdown file in `src/projects/`. The front matter sets the card’s
+title, category, and link, and the Markdown body becomes its description.
+
+```markdown
+---
+title: My project
+category: Networking · Rust
+url: https://github.com/hanar3/my-project
+order: 30
+---
+
+A short description of what the project does.
+```
+
+Lower `order` numbers appear first. Projects without an order follow the
+numbered entries, sorted by filename.
+
 ## Build and preview
 
 ```sh
