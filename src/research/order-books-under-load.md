@@ -159,9 +159,22 @@ The small example returns a fresh `Vec<Fill>` each time. Trading Sim keeps a tra
 Trading Sim also needs to cancel by order ID. The tree can find a price, but it can’t find Ana from her ID alone. A `HashMap<OrderId, OrderHandle>` gives the book that lookup. Her price queue and the index share an `Rc<RefCell<Order>>`. That costs a heap allocation and checked borrows, but both lookups reach the same order. The cancellation marks it and removes its ID from the index.
 
 ```rust
-// After looking up the order by ID and checking that it is open.
-order.status = OrderStatus::Cancelled;
-self.orders.remove(&order_id);
+pub fn cancel_order(&mut self, order_id: OrderId) -> Result<(), &'static str> {
+    let order_handle = match self.orders.get(&order_id) {
+        Some(handle) => handle.clone(),
+        None => return Err("Order not found"),
+    };
+
+    let mut order = order_handle.borrow_mut();
+
+    if order.status != OrderStatus::Open {
+        return Err("Order is not open");
+    }
+
+    order.status = OrderStatus::Cancelled;
+    self.orders.remove(&order_id);
+    Ok(())
+}
 ```
 
 When matching reaches a cancelled order at the front, it pops the entry and tries again. That means cancellation avoids searching the middle of a queue. It also means the next match can inherit the cleanup from several cancellations. If Ana cancels first, the example buy skips her, takes four from Bruno, and leaves a bid for one at 100.

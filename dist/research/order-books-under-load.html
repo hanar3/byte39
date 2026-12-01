@@ -149,9 +149,22 @@ book.<span class="hljs-title function_ invoke__">place</span>(Side::Sell, <span 
 <h2>What Trading Sim adds to the book</h2>
 <p>The small example returns a fresh <code>Vec&lt;Fill&gt;</code> each time. Trading Sim keeps a trade buffer on the book, clears it at the start of each match, and lends the caller the results. That keeps the capacity available for the next order. A bigger sweep can still grow the buffer.</p>
 <p>Trading Sim also needs to cancel by order ID. The tree can find a price, but it can’t find Ana from her ID alone. A <code>HashMap&lt;OrderId, OrderHandle&gt;</code> gives the book that lookup. Her price queue and the index share an <code>Rc&lt;RefCell&lt;Order&gt;&gt;</code>. That costs a heap allocation and checked borrows, but both lookups reach the same order. The cancellation marks it and removes its ID from the index.</p>
-<pre><code class="language-rust"><span class="hljs-comment">// After looking up the order by ID and checking that it is open.</span>
-order.status = OrderStatus::Cancelled;
-<span class="hljs-keyword">self</span>.orders.<span class="hljs-title function_ invoke__">remove</span>(&amp;order_id);
+<pre><code class="language-rust"><span class="hljs-keyword">pub</span> <span class="hljs-keyword">fn</span> <span class="hljs-title function_">cancel_order</span>(&amp;<span class="hljs-keyword">mut</span> <span class="hljs-keyword">self</span>, order_id: OrderId) <span class="hljs-punctuation">-&gt;</span> <span class="hljs-type">Result</span>&lt;(), &amp;<span class="hljs-symbol">&#x27;static</span> <span class="hljs-type">str</span>&gt; {
+    <span class="hljs-keyword">let</span> <span class="hljs-variable">order_handle</span> = <span class="hljs-keyword">match</span> <span class="hljs-keyword">self</span>.orders.<span class="hljs-title function_ invoke__">get</span>(&amp;order_id) {
+        <span class="hljs-title function_ invoke__">Some</span>(handle) =&gt; handle.<span class="hljs-title function_ invoke__">clone</span>(),
+        <span class="hljs-literal">None</span> =&gt; <span class="hljs-keyword">return</span> <span class="hljs-title function_ invoke__">Err</span>(<span class="hljs-string">&quot;Order not found&quot;</span>),
+    };
+
+    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mut </span><span class="hljs-variable">order</span> = order_handle.<span class="hljs-title function_ invoke__">borrow_mut</span>();
+
+    <span class="hljs-keyword">if</span> order.status != OrderStatus::Open {
+        <span class="hljs-keyword">return</span> <span class="hljs-title function_ invoke__">Err</span>(<span class="hljs-string">&quot;Order is not open&quot;</span>);
+    }
+
+    order.status = OrderStatus::Cancelled;
+    <span class="hljs-keyword">self</span>.orders.<span class="hljs-title function_ invoke__">remove</span>(&amp;order_id);
+    <span class="hljs-title function_ invoke__">Ok</span>(())
+}
 </code></pre>
 <p>When matching reaches a cancelled order at the front, it pops the entry and tries again. That means cancellation avoids searching the middle of a queue. It also means the next match can inherit the cleanup from several cancellations. If Ana cancels first, the example buy skips her, takes four from Bruno, and leaves a bid for one at 100.</p>
 <p>The implementation has a reference-model test, too. It runs the same seeded placements and cancellations through the indexed book and a simpler vector-based book, then compares trades and resting orders. I can change how the book finds an order and still check that it picks the same winner.</p>
