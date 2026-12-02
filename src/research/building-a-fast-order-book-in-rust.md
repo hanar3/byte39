@@ -216,4 +216,20 @@ cargo bench -p engine --bench orderbook_benchmark --locked -- --save-baseline in
 
 The full fill took 133.6 ns, and the five-level sweep took 417.7 ns. Both figures measure the order-book call on this fixture. The sweep makes the engine visit five prices, record five fills, and remove five emptied levels. These cases show how the cost changes with the work the book does. A comparison with a vector or heap would need to run the same workload against both implementations.
 
+
+## Going beyond
+
+I hope this was a joyful ride, we explored the basics of how a matching engine should work and how to use rust's data-structures to guarantee speed (as well as how to benchmark it properly). Beyond our order book, there's a few questions left unanswerd on purpose:
+
+- What's the best way for our order book to communicate to the outside world
+- How do we reconstruct the book after a catastrophic failure?
+- How do we persist trading data?
+- How do we display the book in real time?
+- How does this order book performed with latency involved? (p50, p75, p95)
+- How do we handle load?
+
+I left a link below if you want to explore how I approached some of these problems, I'm still actively playing around with some of these concepts. If you've thought about these problems and feel like sharing your research with me, feel free to reach out on email. 
+
+See you in the next one
+
 [Trading Sim order book](https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/engine/src/book.rs) · [Benchmark methodology and raw results](https://github.com/hanar3/trading-sim/blob/1c4ced3276e5d5348901b182fb55db5fdb62f9f6/BENCHMARKS.md)
