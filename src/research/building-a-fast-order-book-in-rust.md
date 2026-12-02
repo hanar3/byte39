@@ -5,7 +5,7 @@ category: Engineering notes
 author: Vitor Moreno
 ---
 
-Before electronic trading, people recorded orders in physical books. We kept the name. In this article, we’ll look at how an electronic order book is built from the ground up, with speed in mind.
+An order book is only called that because back in the day, people used to write their orders in a physical book, times have changed, and now order books are completely electronic, but how do they work? In this article, we’ll explore how an electronic order book is built from the ground up, with speed in mind.
 
 ## The rules
 
