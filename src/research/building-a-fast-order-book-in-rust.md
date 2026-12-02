@@ -152,15 +152,57 @@ assert_eq!(fills[1].maker_id, 2);
 assert_eq!((fills[1].price, fills[1].quantity), (100, 2));
 ```
 
-## What Trading Sim adds to the book
+## A small optimization
 
-The small example returns a fresh `Vec<Fill>` every time I call `place`. Creating the empty vector is cheap. The first fill is where it allocates, and I didn’t want to pay for that on every order that trades.
+The small example we wrote returns a fresh `Vec<Fill>` every time I call `place`. `Vec::new()`doesn't immediately allocate here, the first fill is where the allocation happens. Despite that, don't really have to allocate on every `place` call that generates a fill.
 
-In Trading Sim, I gave the book a trade buffer with room for 32 fills. At the start of each match, I call `self.trades_buffer.clear()`. That sets the length back to zero and keeps the allocated memory. I can write the next set of fills into the same space and let the caller borrow them until the next call. If a single order generates more fills than the buffer can hold, the vector grows and keeps that extra capacity for later.
+In Trading Sim, I gave the book a [preallocated trade buffer](https://github.com/hanar3/trading-sim/blob/main/engine/src/book.rs#L52) with room for 32 fills. At the start of each match, I call `self.trades_buffer.clear()`. That sets the length back to zero and keeps the allocated memory (much cheaper than allocating on every `place` call, huh?). I can write the next set of fills into the same space and let the caller borrow them until the next call. If a single order generates more fills than the buffer can hold, the vector grows and keeps that extra capacity for later.
 
-I tried both versions on the five-unit buy above. On my Apple M4, the fresh vector took **24.0 ns** and the preallocated buffer took **17.7 ns**. That’s about **26% less time** for the same two fills. I timed clearing and writing the fills with Criterion, with book setup and teardown outside the timer.
+For reference, I tried both versions on the five-unit buy above. On my Apple M4, the fresh vector took **24.0 ns** and the preallocated buffer took **17.7 ns**. That’s about **26% less time** for the same two fills. Preallocating the buffer doesn't cost us much in terms of code-complexity, so I consider that optimization worth doing.
 
-Trading Sim also needs to cancel by order ID. The tree can find a price, but it can’t find Ana from her ID alone. A `HashMap<OrderId, OrderHandle>` gives the book that lookup. Her price queue and the index share an `Rc<RefCell<Order>>`. That costs a heap allocation and checked borrows, but both lookups reach the same order. The cancellation marks it and removes its ID from the index.
+## Canceling an order
+
+When I get a cancellation request, I usually just get the `order_id`. With the data structures we have so far, I’d have to go through the price levels and search their queues to find that order. Turns out there’s a better way to do that!
+
+Let’s add a `HashMap` from order ID to order handle. That gives us an expected O(1) lookup. Once we find the order, we can mark it as cancelled and leave it in its queue until the matcher gets to it. Here’s where we have to wrestle with the borrow checker a bit.
+
+The queue needs the order because that’s how we decide who trades next. The map needs the same order because that’s how we find it by ID. If I put an owned `Order` in the queue, the queue owns it. If I put a copy in the map, marking that copy as cancelled won’t change the one the matcher sees. And a reference into the queue can’t stay valid across operations that mutate it.
+
+This is what `Rc<RefCell<Order>>` buys me. `Rc` means the queue and the map can each own a handle to the **same** order. Cloning a handle bumps a reference count and keeps pointing to that order. `RefCell` means either handle can borrow the order mutably, with the borrowing rules checked at runtime. When cancellation removes the map’s handle, the queue’s handle keeps the order alive long enough for matching to see the cancellation. There’s a heap allocation per order and some bookkeeping here. In exchange, I can cancel by ID without searching a queue or shifting the orders in it.
+
+Replace the imports, `Order`, and `Book` from the first example with these. Keep `Side` and `Fill` as they were. Each incoming order still needs its own unique ID.
+
+```rust
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, VecDeque},
+    rc::Rc,
+};
+
+type OrderId = u64;
+type OrderHandle = Rc<RefCell<Order>>;
+
+#[derive(PartialEq, Eq)]
+enum OrderStatus {
+    Open,
+    Cancelled,
+}
+
+struct Order {
+    id: OrderId,
+    remaining: u64,
+    status: OrderStatus,
+}
+
+#[derive(Default)]
+struct Book {
+    bids: BTreeMap<u64, VecDeque<OrderHandle>>,
+    asks: BTreeMap<u64, VecDeque<OrderHandle>>,
+    orders: HashMap<OrderId, OrderHandle>,
+}
+```
+
+Now add `cancel_order` inside `impl Book`. We clone the handle from the map so we own it before removing the entry.
 
 ```rust
 pub fn cancel_order(&mut self, order_id: OrderId) -> Result<(), &'static str> {
@@ -181,9 +223,65 @@ pub fn cancel_order(&mut self, order_id: OrderId) -> Result<(), &'static str> {
 }
 ```
 
-When matching reaches a cancelled order at the front, it pops the entry and tries again. That means cancellation avoids searching the middle of a queue. It also means the next match can inherit the cleanup from several cancellations. If Ana cancels first, the example buy skips her, takes four from Bruno, and leaves a bid for one at 100.
+In `place`, we need to check the status every time we reach the front of a queue. If Ana is cancelled, we pop her and try again before calculating any fill. If we fill an open order completely, we remove it from the index as well as the queue. We drop the mutable borrow before popping the handle that gave it to us.
 
-The implementation has a reference-model test, too. It runs the same seeded placements and cancellations through the indexed book and a simpler vector-based book, then compares trades and resting orders. I can change how the book finds an order and still check that it picks the same winner.
+Replace the inner `while qty > 0` with this loop. Keep the empty-level cleanup right after it.
+
+```rust
+while qty > 0 {
+    let Some(handle) = queue.front() else { break };
+    let mut maker = handle.borrow_mut();
+
+    if maker.status == OrderStatus::Cancelled {
+        drop(maker);
+        queue.pop_front();
+        continue;
+    }
+
+    let quantity = qty.min(maker.remaining);
+    fills.push(Fill { maker_id: maker.id, price, quantity });
+    qty -= quantity;
+    maker.remaining -= quantity;
+
+    if maker.remaining == 0 {
+        self.orders.remove(&maker.id);
+        drop(maker);
+        queue.pop_front();
+    }
+}
+```
+
+Finally, replace the `if qty > 0` block at the end of `place`. If there’s anything left to put on the book, the queue and the index both get a handle to it.
+
+```rust
+if qty > 0 {
+    let handle = Rc::new(RefCell::new(Order {
+        id,
+        remaining: qty,
+        status: OrderStatus::Open,
+    }));
+    own.entry(limit).or_default().push_back(Rc::clone(&handle));
+    self.orders.insert(id, handle);
+}
+```
+
+Let’s try the five-unit buy again. This time Ana cancels first. Bruno sells four, Carla is still asking 101, and the last unit of my buy becomes a bid at 100. Put this in `main` to try it.
+
+```rust
+let mut book = Book::default();
+book.place(Side::Sell, 1, 100, 3); // Ana
+book.place(Side::Sell, 2, 100, 4); // Bruno
+book.place(Side::Sell, 3, 101, 2); // Carla
+
+book.cancel_order(1).unwrap();
+let fills = book.place(Side::Buy, 4, 100, 5);
+
+assert_eq!(fills.len(), 1);
+assert_eq!((fills[0].maker_id, fills[0].price, fills[0].quantity), (2, 100, 4));
+assert_eq!(book.bids[&100].front().unwrap().borrow().remaining, 1);
+```
+
+The trade-off is that we’ve moved some work to the next match. A cancelled order takes up space in its queue until it reaches the front, and one match might have to pop several cancelled orders before it finds someone to trade with, in a real exchange, that trade-off can increase matching time substantially, so I wouldn't use it in production.
 
 ## Benchmark the matching loop
 
@@ -223,7 +321,7 @@ The full fill took 133.6 ns, and the five-level sweep took 417.7 ns. Both figure
 
 ## Going beyond
 
-I hope this was a joyful ride, we explored the basics of how a matching engine should work and how to use rust's data-structures to guarantee speed (as well as how to benchmark it properly). Beyond our order book, there's a few questions left unanswerd on purpose:
+I hope this was a joyful ride, we explored the basics of how a matching engine should work and how to use rust's data-structures to achieve a reasonable time-complexity (as well as how to benchmark it properly). Beyond our order book, there's a few questions left unanswerd on purpose:
 
 - What's the best way for our order book to communicate to the outside world
 - How do we reconstruct the book after a catastrophic failure?
